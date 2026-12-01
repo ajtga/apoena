@@ -101,6 +101,7 @@ function New-AppState {
         # --- Timing sentinels ---
         LastBreak          = [datetime]::Now
         FocusSessionStart  = [datetime]::Now
+        LastActiveTime     = [datetime]::Now
 
         # --- Mutex reference (kept alive for the entire process lifetime) ---
         Mutex              = $null

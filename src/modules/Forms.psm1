@@ -8,10 +8,11 @@
 #                 ScheduleRules.psm1 (Get-FormattedDuration).
 #
 # NOTE — $global: usage:
-#   $global:isValidSubmit  — used inside Form.Add_FormClosing handlers.
+#   $global:isValidSubmit   — used inside Form.Add_FormClosing handlers.
 #   $global:sessionUnlocked — used inside Register-ObjectEvent Action blocks.
+#   $global:sessionLocked   — used inside Register-ObjectEvent Action blocks.
 #   PowerShell 5.1 does not reliably capture external hashtable references
-#   inside these event-handler scriptblocks, so these two $global: variables
+#   inside these event-handler scriptblocks, so these $global: variables
 #   are intentionally kept.
 
 # ---------------------------------------------------------------------------
@@ -27,25 +28,34 @@ function Invoke-EnforcedBreak {
         Minimum break length in seconds.
     .PARAMETER Context
         "Pause" or "Break" — controls the dialog wording.
+    .PARAMETER WaitForReturn
+        When set, continues waiting after DurationSecs elapses until the user
+        actually unlocks the workstation (SessionUnlock).
     #>
     param(
         [Parameter(Mandatory = $true)]
         [int]$DurationSecs,
 
         [Parameter(Mandatory = $true)]
-        [string]$Context
+        [string]$Context,
+
+        [switch]$WaitForReturn
     )
 
-    Invoke-LockWorkStation
-
-    if ($DurationSecs -le 0) { return }
-
-    $breakStart             = [datetime]::Now
+    $global:sessionLocked   = Invoke-LockWorkStation
     $global:sessionUnlocked = $false
+
+    if ($DurationSecs -le 0 -and (-not $WaitForReturn -or -not $global:sessionLocked)) { return }
+
+    $breakStart = [datetime]::Now
 
     $handler = Register-ObjectEvent -InputObject ([Microsoft.Win32.SystemEvents]) `
         -EventName 'SessionSwitch' -Action {
-            if ($Event.SourceEventArgs.Reason -eq 'SessionUnlock') {
+            if ($Event.SourceEventArgs.Reason -eq 'SessionLock') {
+                $global:sessionLocked = $true
+            }
+            elseif ($Event.SourceEventArgs.Reason -eq 'SessionUnlock') {
+                $global:sessionLocked   = $false
                 $global:sessionUnlocked = $true
             }
         }
@@ -55,9 +65,10 @@ function Invoke-EnforcedBreak {
             [System.Windows.Forms.Application]::DoEvents()
 
             $elapsed = ([datetime]::Now - $breakStart).TotalSeconds
-            if ($elapsed -ge $DurationSecs) { break }
-
-            if ($global:sessionUnlocked) {
+            if ($elapsed -ge $DurationSecs) {
+                if (-not $WaitForReturn -or -not $global:sessionLocked) { break }
+            }
+            elseif ($global:sessionUnlocked) {
                 $global:sessionUnlocked = $false
                 $remaining = [math]::Round($DurationSecs - $elapsed)
 
@@ -99,7 +110,7 @@ function Invoke-EnforcedBreak {
                 }
 
                 $form.Dispose()
-                Invoke-LockWorkStation
+                $global:sessionLocked = Invoke-LockWorkStation
             }
 
             Start-Sleep -Milliseconds 500

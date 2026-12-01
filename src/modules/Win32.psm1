@@ -25,6 +25,18 @@ public class Win32 {
         public uint dwTime;
     }
 
+    public static double GetIdleSeconds() {
+        LASTINPUTINFO lii = new LASTINPUTINFO();
+        lii.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+        if (GetLastInputInfo(ref lii)) {
+            unchecked {
+                uint elapsedMs = (uint)Environment.TickCount - lii.dwTime;
+                return elapsedMs / 1000.0;
+            }
+        }
+        return 0.0;
+    }
+
     [DllImport("user32.dll")]
     public static extern bool LockWorkStation();
 
@@ -49,21 +61,17 @@ function Get-IdleSeconds {
     <#
     .SYNOPSIS
         Returns the number of seconds since the last user input event (mouse/keyboard).
+        Uses unsigned 32-bit TickCount arithmetic to handle wraparound after 24.9 days.
     #>
-    $lii = New-Object Win32+LASTINPUTINFO
-    $lii.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf($lii)
-    if ([Win32]::GetLastInputInfo([ref]$lii)) {
-        return ([Environment]::TickCount - $lii.dwTime) / 1000
-    }
-    return 0
+    return [Win32]::GetIdleSeconds()
 }
 
 function Invoke-LockWorkStation {
     <#
     .SYNOPSIS
-        Locks the current Windows session.
+        Locks the current Windows session and returns whether the request succeeded.
     #>
-    [Win32]::LockWorkStation() | Out-Null
+    return [Win32]::LockWorkStation()
 }
 
 function Invoke-FlashWindow {

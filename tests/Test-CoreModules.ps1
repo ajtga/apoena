@@ -64,6 +64,7 @@ try {
     Assert-Equal $defaultState.FocusSessionSecs  1200 'Default FocusSessionSecs is 1200'
     Assert-Equal $defaultState.BreakDurationSecs 20   'Default BreakDurationSecs is 20'
     Assert-Equal $defaultState.IdleThresholdSecs 900  'Default IdleThresholdSecs is 900'
+    Assert-True  ($defaultState.LastActiveTime -is [datetime]) 'Default LastActiveTime is a datetime'
     Assert-Equal $defaultState.LogFile    (Join-Path $tempDir 'apoena-log.csv')     'LogFile targets tempDir'
     Assert-Equal $defaultState.KrsLogFile (Join-Path $tempDir 'apoena-krs-log.csv') 'KrsLogFile targets tempDir'
 
@@ -95,6 +96,18 @@ try {
 
     Assert-Equal (Test-IdleThresholdReached -IdleSeconds 299 -AppState $overrideState) $false 'Test-IdleThresholdReached false below threshold'
     Assert-Equal (Test-IdleThresholdReached -IdleSeconds 300 -AppState $overrideState) $true  'Test-IdleThresholdReached true at threshold'
+
+    $fixedNow = [datetime]::new(2026, 11, 30, 13, 20, 0)
+    $overrideState.LastActiveTime = $fixedNow.AddSeconds(-120)
+    $effectiveAwake = Get-EffectiveIdleSeconds -HardwareIdleSeconds 120 -AppState $overrideState -Now $fixedNow
+    Assert-Equal ([math]::Round($effectiveAwake)) 120 'Get-EffectiveIdleSeconds matches hardware idle when awake'
+    Assert-Equal (Test-IdleThresholdReached -IdleSeconds $effectiveAwake -AppState $overrideState) $false 'Awake 120s idle stays below 300s threshold'
+
+    # Simulate 80 minutes away where TickCount paused after 2 minutes due to sleep
+    $overrideState.LastActiveTime = $fixedNow.AddMinutes(-80)
+    $effectiveSlept = Get-EffectiveIdleSeconds -HardwareIdleSeconds 120 -AppState $overrideState -Now $fixedNow
+    Assert-Equal ([math]::Round($effectiveSlept)) 4800 'Get-EffectiveIdleSeconds preserves wall-clock sleep time (80 min = 4800s)'
+    Assert-Equal (Test-IdleThresholdReached -IdleSeconds $effectiveSlept -AppState $overrideState) $true 'Slept 80m idle exceeds 300s threshold'
 
     # -----------------------------------------------------------------------
     # 3. Persistence.psm1 — Log initialization, RFC 4180 quoting & InvariantCulture

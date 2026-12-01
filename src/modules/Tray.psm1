@@ -27,7 +27,10 @@ function New-TrayIcon {
     $contextMenu = New-Object System.Windows.Forms.ContextMenuStrip($components)
 
     $itemKrs = $contextMenu.Items.Add('Manage Key Results...')
-    $itemKrs.Add_Click({ Show-KeyResultsForm -AppState $AppState })
+    $itemKrs.Add_Click({
+        Show-KeyResultsForm -AppState $AppState
+        $AppState.LastActiveTime = [datetime]::Now
+    })
 
     $itemPause = $contextMenu.Items.Add('Pause / Log Break')
     $itemPause.Add_Click({ $AppState.ManualInterrupt = $true })

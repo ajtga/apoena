@@ -71,6 +71,33 @@ function Test-FocusSessionDue {
     return ($elapsed -ge $AppState.FocusSessionSecs)
 }
 
+function Get-EffectiveIdleSeconds {
+    <#
+    .SYNOPSIS
+        Returns the effective idle duration in seconds by taking the greater of
+        the hardware input idle time and the wall-clock elapsed time since
+        LastActiveTime. Preserves away time across system sleep/hibernate.
+    .PARAMETER HardwareIdleSeconds
+        Current idle time in seconds from Get-IdleSeconds.
+    .PARAMETER AppState
+        The application state hashtable (reads LastActiveTime).
+    .PARAMETER Now
+        Reference timestamp (defaults to [datetime]::Now; injectable for tests).
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [double]$HardwareIdleSeconds,
+
+        [Parameter(Mandatory = $true)]
+        [hashtable]$AppState,
+
+        [datetime]$Now = [datetime]::Now
+    )
+
+    $wallIdleSeconds = [math]::Max(0.0, ($Now - $AppState.LastActiveTime).TotalSeconds)
+    return [math]::Max($HardwareIdleSeconds, $wallIdleSeconds)
+}
+
 function Test-IdleThresholdReached {
     <#
     .SYNOPSIS
@@ -92,4 +119,4 @@ function Test-IdleThresholdReached {
     return ($IdleSeconds -ge $AppState.IdleThresholdSecs)
 }
 
-Export-ModuleMember -Function Get-ScheduleContext, Get-FormattedDuration, Test-FocusSessionDue, Test-IdleThresholdReached
+Export-ModuleMember -Function Get-ScheduleContext, Get-FormattedDuration, Test-FocusSessionDue, Get-EffectiveIdleSeconds, Test-IdleThresholdReached

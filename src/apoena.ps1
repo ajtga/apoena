@@ -106,6 +106,8 @@ else {
 # ---------------------------------------------------------------------------
 # Main loop
 # ---------------------------------------------------------------------------
+$AppState.LastActiveTime = [datetime]::Now
+
 while ($true) {
     [System.Windows.Forms.Application]::DoEvents()
     Update-TrayTooltip -TrayIcon $trayIcon -AppState $AppState
@@ -120,7 +122,7 @@ while ($true) {
             -KeyResultId $AppState.CurrentKrId -GlobalId $AppState.CurrentGlobalId
 
         $pauseStart = [datetime]::Now
-        Invoke-EnforcedBreak -DurationSecs $AppState.PauseMinSecs -Context 'Pause'
+        Invoke-EnforcedBreak -DurationSecs $AppState.PauseMinSecs -Context 'Pause' -WaitForReturn
 
         $awaySecs = ([datetime]::Now - $pauseStart).TotalSeconds
         $rtn      = Show-ReturnForm -AppState $AppState -IdleMinutes ($awaySecs / 60) -IsQuickBreak $false
@@ -132,14 +134,16 @@ while ($true) {
 
         $AppState.LastBreak         = [datetime]::Now
         $AppState.FocusSessionStart = [datetime]::Now
+        $AppState.LastActiveTime    = [datetime]::Now
         $AppState.ManualInterrupt   = $false
     }
 
-    # 2. Smart idle detection
-    $idleSecs = Get-IdleSeconds
+    # 2. Smart idle detection (tracks wall-clock LastActiveTime across sleep)
+    $hwIdleSecs = Get-IdleSeconds
+    $idleSecs   = Get-EffectiveIdleSeconds -HardwareIdleSeconds $hwIdleSecs -AppState $AppState
     if (Test-IdleThresholdReached -IdleSeconds $idleSecs -AppState $AppState) {
         $awayStart  = [datetime]::Now.AddSeconds(-$idleSecs)
-        $workedSecs = ($awayStart - $AppState.FocusSessionStart).TotalSeconds
+        $workedSecs = [math]::Max(0, ($awayStart - $AppState.FocusSessionStart).TotalSeconds)
 
         Write-SessionLog -AppState $AppState `
             -EventCategory 'Focus Session' -EventDetail 'Partial (Idle Detected)' `
@@ -147,8 +151,9 @@ while ($true) {
             -LogDurationSecs 0 -Context (Get-ScheduleContext) `
             -KeyResultId $AppState.CurrentKrId -GlobalId $AppState.CurrentGlobalId
 
+        $idleThreshStr = Get-FormattedDuration $AppState.IdleThresholdSecs
         [System.Windows.Forms.MessageBox]::Show(
-            'You''ve been idle for over 15 minutes. Monitoring paused until you click OK.',
+            "You've been idle for over $idleThreshStr. Monitoring paused until you click OK.",
             'Idle Detected',
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning
@@ -164,6 +169,10 @@ while ($true) {
 
         $AppState.LastBreak         = [datetime]::Now
         $AppState.FocusSessionStart = [datetime]::Now
+        $AppState.LastActiveTime    = [datetime]::Now
+    }
+    elseif ($hwIdleSecs -lt 5) {
+        $AppState.LastActiveTime = [datetime]::Now.AddSeconds(-$hwIdleSecs)
     }
 
     # 3. Standard focus-session interval
@@ -194,7 +203,7 @@ while ($true) {
 
         if ($result.Action -eq 'Pause') {
             $pauseStart = [datetime]::Now
-            Invoke-EnforcedBreak -DurationSecs $AppState.PauseMinSecs -Context 'Pause'
+            Invoke-EnforcedBreak -DurationSecs $AppState.PauseMinSecs -Context 'Pause' -WaitForReturn
 
             $awaySecs = ([datetime]::Now - $pauseStart).TotalSeconds
             $rtn      = Show-ReturnForm -AppState $AppState -IdleMinutes ($awaySecs / 60) -IsQuickBreak $false
@@ -214,19 +223,15 @@ while ($true) {
             Start-Sleep -Seconds 2
 
             $restCompleted = $false
-            $lii           = New-Object Win32+LASTINPUTINFO
-            $lii.cbSize    = [System.Runtime.InteropServices.Marshal]::SizeOf($lii)
 
             while (-not $restCompleted) {
                 $interrupted = $false
                 for ($i = 0; $i -lt $AppState.BreakDurationSecs; $i++) {
                     Start-Sleep -Seconds 1
                     [System.Windows.Forms.Application]::DoEvents()
-                    if ([Win32]::GetLastInputInfo([ref]$lii)) {
-                        if ((([Environment]::TickCount - $lii.dwTime) / 1000) -lt 1) {
-                            $interrupted = $true
-                            break
-                        }
+                    if ((Get-IdleSeconds) -lt 1) {
+                        $interrupted = $true
+                        break
                     }
                 }
 
@@ -240,7 +245,7 @@ while ($true) {
                     if ($retry -eq [System.Windows.Forms.DialogResult]::No) {
                         $qbResult   = Show-QuickBreakForm -AppState $AppState
                         $breakStart = [datetime]::Now
-                        Invoke-EnforcedBreak -DurationSecs $AppState.QuickBreakMinSecs -Context 'Break'
+                        Invoke-EnforcedBreak -DurationSecs $AppState.QuickBreakMinSecs -Context 'Break' -WaitForReturn
                         $awaySecs   = ([datetime]::Now - $breakStart).TotalSeconds
                         $rtn        = Show-ReturnForm -AppState $AppState -IdleMinutes ($awaySecs / 60) -IsQuickBreak $true
                         Write-SessionLog -AppState $AppState `
@@ -273,7 +278,7 @@ while ($true) {
             # QuickBreak
             $qbResult   = Show-QuickBreakForm -AppState $AppState
             $breakStart = [datetime]::Now
-            Invoke-EnforcedBreak -DurationSecs $AppState.QuickBreakMinSecs -Context 'Break'
+            Invoke-EnforcedBreak -DurationSecs $AppState.QuickBreakMinSecs -Context 'Break' -WaitForReturn
             $awaySecs   = ([datetime]::Now - $breakStart).TotalSeconds
             $rtn        = Show-ReturnForm -AppState $AppState -IdleMinutes ($awaySecs / 60) -IsQuickBreak $true
             Write-SessionLog -AppState $AppState `
@@ -284,6 +289,7 @@ while ($true) {
 
         $AppState.LastBreak         = [datetime]::Now
         $AppState.FocusSessionStart = [datetime]::Now
+        $AppState.LastActiveTime    = [datetime]::Now
     }
 
     Start-Sleep -Milliseconds 1000
