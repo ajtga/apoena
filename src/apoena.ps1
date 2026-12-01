@@ -45,17 +45,23 @@ $isSameDayRestart   = Initialize-LogFiles -AppState $AppState
 # ---------------------------------------------------------------------------
 # System tray
 # ---------------------------------------------------------------------------
-$trayIcon = New-TrayIcon -AppState $AppState
-
-Write-SessionLog -AppState $AppState `
-    -EventCategory 'System' -EventDetail 'Started' `
-    -DurationSecs 0 -LogDurationSecs 0 `
-    -Context (Get-ScheduleContext)
+$trayIcon             = New-TrayIcon -AppState $AppState
+$AppState.IsModalOpen = $true
 
 # ---------------------------------------------------------------------------
 # Startup sequence
 # ---------------------------------------------------------------------------
 if ($isSameDayRestart) {
+    Write-SessionLog -AppState $AppState `
+        -EventCategory 'System' -EventDetail 'Started' `
+        -DurationSecs 0 -LogDurationSecs 0 `
+        -Context (Get-ScheduleContext)
+
+    $allTodayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
+    if ($allTodayKrs.Count -eq 0) {
+        Show-KeyResultsForm -AppState $AppState -IsStartup
+    }
+
     $resumed = Show-ResumedSessionForm -AppState $AppState
     $AppState.CurrentKrId     = $resumed.KeyResultID
     $AppState.CurrentGlobalId = $resumed.GlobalID
@@ -63,8 +69,10 @@ if ($isSameDayRestart) {
 
     Write-SessionLog -AppState $AppState `
         -EventCategory 'System' -EventDetail 'Resumed' `
-        -DurationSecs 0 -Notes $resumed.Context -LogDurationSecs $resumed.LogDuration `
-        -Context (Get-ScheduleContext) -KeyResultId $resumed.KeyResultID -GlobalId $resumed.GlobalID
+        -DurationSecs 0 -Planned $resumed.Planned -Notes $resumed.Context `
+        -LogDurationSecs $resumed.LogDuration -Context (Get-ScheduleContext) `
+        -KeyResultId $resumed.KeyResultID -GlobalId $resumed.GlobalID `
+        -IsDistraction ([string]::IsNullOrWhiteSpace($resumed.KeyResultID))
 
     $focusTimeStr = Get-FormattedDuration $AppState.FocusSessionSecs
     [System.Windows.Forms.MessageBox]::Show(
@@ -82,24 +90,22 @@ else {
         [System.Windows.Forms.MessageBoxIcon]::Information
     ) | Out-Null
 
-    $todayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
-    if ($todayKrs.Count -eq 0) {
+    $activeTodayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $false
+    if ($activeTodayKrs.Count -eq 0) {
         Show-KeyResultsForm -AppState $AppState -IsStartup
-        $todayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
-        if ($todayKrs.Count -eq 0) {
-            Write-SessionLog -AppState $AppState `
-                -EventCategory 'System' -EventDetail 'Exit' `
-                -DurationSecs 0 -Notes 'Closed planning form on startup without key results' `
-                -LogDurationSecs 0 -Context (Get-ScheduleContext)
-            Remove-TrayIcon -TrayIcon $trayIcon
-            [System.Environment]::Exit(0)
-        }
     }
 
     $start = Show-StartSessionForm -AppState $AppState
     $AppState.CurrentKrId     = $start.KeyResultID
     $AppState.CurrentGlobalId = $start.GlobalID
     $AppState.LastPlannedTask = $start.Planned
+
+    Write-SessionLog -AppState $AppState `
+        -EventCategory 'System' -EventDetail 'Started' `
+        -DurationSecs 0 -Planned $start.Planned -LogDurationSecs 0 `
+        -Context (Get-ScheduleContext) `
+        -KeyResultId $start.KeyResultID -GlobalId $start.GlobalID `
+        -IsDistraction ([string]::IsNullOrWhiteSpace($start.KeyResultID))
 
     $focusTimeStr = Get-FormattedDuration $AppState.FocusSessionSecs
     [System.Windows.Forms.MessageBox]::Show(
@@ -113,7 +119,12 @@ else {
 # ---------------------------------------------------------------------------
 # Main loop
 # ---------------------------------------------------------------------------
-$AppState.LastActiveTime = [datetime]::Now
+$loopStart                  = [datetime]::Now
+$AppState.LastBreak         = $loopStart
+$AppState.FocusSessionStart = $loopStart
+$AppState.LastActiveTime    = $loopStart
+$AppState.ManualInterrupt   = $false
+$AppState.IsModalOpen       = $false
 
 while ($true) {
     [System.Windows.Forms.Application]::DoEvents()
@@ -121,16 +132,19 @@ while ($true) {
 
     # 1. Manual tray interruption (Pause / Log Break menu item)
     if ($AppState.ManualInterrupt) {
-        $pauseStart       = [datetime]::Now
-        $workedSecs       = ($pauseStart - $AppState.FocusSessionStart).TotalSeconds
-        $blockElapsedSecs = [math]::Max(0, ($pauseStart - $AppState.LastBreak).TotalSeconds)
-        $remMins          = [math]::Max(0, ($AppState.FocusSessionSecs - $blockElapsedSecs) / 60)
+        $AppState.ManualInterrupt = $false
+        $AppState.IsModalOpen     = $true
+        $pauseStart               = [datetime]::Now
+        $workedSecs               = [math]::Max(0, ($pauseStart - $AppState.FocusSessionStart).TotalSeconds)
+        $blockElapsedSecs         = [math]::Max(0, ($pauseStart - $AppState.LastBreak).TotalSeconds)
+        $remMins                  = [math]::Max(0, ($AppState.FocusSessionSecs - $blockElapsedSecs) / 60)
 
         Write-SessionLog -AppState $AppState `
             -EventCategory 'Focus Session' -EventDetail 'Partial (Manual Pause)' `
             -DurationSecs $workedSecs -Accomplished 'Interrupted' -Planned 'Manual Pause' `
-            -LogDurationSecs 0 -Context (Get-ScheduleContext) `
-            -KeyResultId $AppState.CurrentKrId -GlobalId $AppState.CurrentGlobalId
+            -Notes $AppState.LastPlannedTask -LogDurationSecs 0 -Context (Get-ScheduleContext) `
+            -KeyResultId $AppState.CurrentKrId -GlobalId $AppState.CurrentGlobalId `
+            -IsDistraction ([string]::IsNullOrWhiteSpace($AppState.CurrentKrId))
 
         Invoke-EnforcedBreak -DurationSecs $AppState.PauseMinSecs -Context 'Pause' -WaitForReturn
 
@@ -138,30 +152,37 @@ while ($true) {
         $rtn      = Show-ReturnForm -AppState $AppState -IdleMinutes ($awaySecs / 60) -IsQuickBreak $false -RemainingMinutes $remMins
         Write-SessionLog -AppState $AppState `
             -EventCategory 'Away' -EventDetail $rtn.Reason `
-            -DurationSecs $awaySecs -LogDurationSecs $rtn.LogDuration `
+            -DurationSecs $awaySecs -Notes $rtn.Notes -LogDurationSecs $rtn.LogDuration `
             -Context (Get-ScheduleContext)
-        Invoke-EndOfDay -Reason $rtn.Reason -TrayIcon $trayIcon
+        Invoke-EndOfDay -Reason $rtn.Reason -AppState $AppState -TrayIcon $trayIcon
 
-        $AppState.LastBreak         = if ($rtn.ContinueBlock) { [datetime]::Now.AddSeconds(-$blockElapsedSecs) } else { [datetime]::Now }
-        $AppState.FocusSessionStart = [datetime]::Now
-        $AppState.LastActiveTime    = [datetime]::Now
+        $now                        = [datetime]::Now
+        $AppState.LastBreak         = if ($rtn.ContinueBlock) { $now.AddSeconds(-$blockElapsedSecs) } else { $now }
+        $AppState.FocusSessionStart = $now
+        $AppState.LastActiveTime    = $now
         $AppState.ManualInterrupt   = $false
+        $AppState.IsModalOpen       = $false
     }
 
     # 2. Smart idle detection (tracks wall-clock LastActiveTime across sleep)
     $hwIdleSecs = Get-IdleSeconds
     $idleSecs   = Get-EffectiveIdleSeconds -HardwareIdleSeconds $hwIdleSecs -AppState $AppState
     if (Test-IdleThresholdReached -IdleSeconds $idleSecs -AppState $AppState) {
-        $awayStart        = [datetime]::Now.AddSeconds(-$idleSecs)
-        $workedSecs       = [math]::Max(0, ($awayStart - $AppState.FocusSessionStart).TotalSeconds)
-        $blockElapsedSecs = [math]::Max(0, ($awayStart - $AppState.LastBreak).TotalSeconds)
-        $remMins          = [math]::Max(0, ($AppState.FocusSessionSecs - $blockElapsedSecs) / 60)
+        $AppState.IsModalOpen = $true
+        $awayStart            = [datetime]::Now.AddSeconds(-$idleSecs)
+        $crossedDay           = ($awayStart.Date -lt [datetime]::Today)
+        $workedSecs           = [math]::Max(0, ($awayStart - $AppState.FocusSessionStart).TotalSeconds)
+        $blockElapsedSecs     = [math]::Max(0, ($awayStart - $AppState.LastBreak).TotalSeconds)
+        $remMins              = if ($crossedDay) { 0 } else { [math]::Max(0, ($AppState.FocusSessionSecs - $blockElapsedSecs) / 60) }
+        $partialCustomStamp   = if ($crossedDay) { $awayStart.ToString('yyyy-MM-dd HH:mm:ss') } else { $null }
 
         Write-SessionLog -AppState $AppState `
             -EventCategory 'Focus Session' -EventDetail 'Partial (Idle Detected)' `
-            -DurationSecs $workedSecs -Accomplished 'Auto-detected idle' `
-            -LogDurationSecs 0 -Context (Get-ScheduleContext) `
-            -KeyResultId $AppState.CurrentKrId -GlobalId $AppState.CurrentGlobalId
+            -DurationSecs $workedSecs -Accomplished 'Auto-detected idle' -Planned $AppState.LastPlannedTask `
+            -LogDurationSecs 0 -Context (Get-ScheduleContext -Now $awayStart) `
+            -KeyResultId $AppState.CurrentKrId -GlobalId $AppState.CurrentGlobalId `
+            -IsDistraction ([string]::IsNullOrWhiteSpace($AppState.CurrentKrId)) `
+            -CustomTimestamp $partialCustomStamp
 
         Show-IdleDetectedForm -AwayStart $awayStart
 
@@ -169,13 +190,28 @@ while ($true) {
         $rtn            = Show-ReturnForm -AppState $AppState -IdleMinutes ($actualAwaySecs / 60) -IsQuickBreak $false -RemainingMinutes $remMins
         Write-SessionLog -AppState $AppState `
             -EventCategory 'Away' -EventDetail $rtn.Reason `
-            -DurationSecs $actualAwaySecs -LogDurationSecs $rtn.LogDuration `
+            -DurationSecs $actualAwaySecs -Notes $rtn.Notes -LogDurationSecs $rtn.LogDuration `
             -Context (Get-ScheduleContext)
-        Invoke-EndOfDay -Reason $rtn.Reason -TrayIcon $trayIcon
+        Invoke-EndOfDay -Reason $rtn.Reason -AppState $AppState -TrayIcon $trayIcon
 
-        $AppState.LastBreak         = if ($rtn.ContinueBlock) { [datetime]::Now.AddSeconds(-$blockElapsedSecs) } else { [datetime]::Now }
-        $AppState.FocusSessionStart = [datetime]::Now
-        $AppState.LastActiveTime    = [datetime]::Now
+        if ($crossedDay) {
+            $activeTodayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $false
+            if ($activeTodayKrs.Count -eq 0) {
+                Show-KeyResultsForm -AppState $AppState -IsStartup
+            }
+            $newDayStart              = Show-StartSessionForm -AppState $AppState
+            $AppState.CurrentKrId     = $newDayStart.KeyResultID
+            $AppState.CurrentGlobalId = $newDayStart.GlobalID
+            $AppState.LastPlannedTask = $newDayStart.Planned
+            $rtn.ContinueBlock        = $false
+        }
+
+        $now                        = [datetime]::Now
+        $AppState.LastBreak         = if ($rtn.ContinueBlock) { $now.AddSeconds(-$blockElapsedSecs) } else { $now }
+        $AppState.FocusSessionStart = $now
+        $AppState.LastActiveTime    = $now
+        $AppState.ManualInterrupt   = $false
+        $AppState.IsModalOpen       = $false
     }
     elseif ($hwIdleSecs -lt 5) {
         $AppState.LastActiveTime = [datetime]::Now.AddSeconds(-$hwIdleSecs)
@@ -183,8 +219,14 @@ while ($true) {
 
     # 3. Standard focus-session interval
     if (Test-FocusSessionDue -AppState $AppState) {
-        $workedSecs = ([datetime]::Now - $AppState.FocusSessionStart).TotalSeconds
-        $result     = Show-FocusSessionForm -AppState $AppState
+        $AppState.IsModalOpen = $true
+        $workedSecs           = [math]::Max(0, ([datetime]::Now - $AppState.FocusSessionStart).TotalSeconds)
+        $result               = Show-FocusSessionForm -AppState $AppState
+
+        if ($result.Action -eq 'IdleTimeout') {
+            $AppState.IsModalOpen = $false
+            continue
+        }
 
         Write-SessionLog -AppState $AppState `
             -EventCategory 'Focus Session' -EventDetail 'Complete' `
@@ -195,7 +237,7 @@ while ($true) {
 
         if ($result.MarkDone -and $result.GlobalID) {
             $map = Get-AllKeyResultsMap -AppState $AppState
-            $kr  = $map[$result.GlobalID]
+            $kr  = $map[[int]$result.GlobalID]
             if ($kr) {
                 Add-KeyResult -AppState $AppState `
                     -Category $kr.Category -Description $kr.Description `
@@ -215,11 +257,12 @@ while ($true) {
             $rtn      = Show-ReturnForm -AppState $AppState -IdleMinutes ($awaySecs / 60) -IsQuickBreak $false
             Write-SessionLog -AppState $AppState `
                 -EventCategory 'Away' -EventDetail $rtn.Reason `
-                -DurationSecs $awaySecs -LogDurationSecs $rtn.LogDuration `
+                -DurationSecs $awaySecs -Notes $rtn.Notes -LogDurationSecs $rtn.LogDuration `
                 -Context (Get-ScheduleContext)
-            Invoke-EndOfDay -Reason $rtn.Reason -TrayIcon $trayIcon
+            Invoke-EndOfDay -Reason $rtn.Reason -AppState $AppState -TrayIcon $trayIcon
         }
         elseif ($result.Action -eq 'EyeRest') {
+            $restDurStr = Get-FormattedDuration $AppState.BreakDurationSecs
             [System.Windows.Forms.MessageBox]::Show(
                 'Look 20 feet away! Click OK, then DO NOT touch the mouse or keyboard.',
                 'Eye Rest',
@@ -243,7 +286,7 @@ while ($true) {
 
                 if ($interrupted) {
                     $retry = [System.Windows.Forms.MessageBox]::Show(
-                        'You moved! Restart the 20-second break (Yes), or take a physical break instead (No)?',
+                        "You moved! Restart the $restDurStr break (Yes), or take a physical break instead (No)?",
                         'Warning',
                         [System.Windows.Forms.MessageBoxButtons]::YesNo,
                         [System.Windows.Forms.MessageBoxIcon]::Warning
@@ -265,7 +308,9 @@ while ($true) {
                     }
                 }
                 else {
-                    $endTime = [datetime]::Now.ToString('HH:mm:ss')
+                    [System.Media.SystemSounds]::Asterisk.Play()
+                    $restDoneAt = [datetime]::Now
+                    $endTime    = $restDoneAt.ToString('HH:mm:ss')
                     [System.Windows.Forms.MessageBox]::Show(
                         "Rest complete at $endTime! Click OK to resume.",
                         'Break Over',
@@ -275,7 +320,17 @@ while ($true) {
                     Write-SessionLog -AppState $AppState `
                         -EventCategory 'Eye Rest' -EventDetail 'Complete' `
                         -DurationSecs $AppState.BreakDurationSecs -LogDurationSecs 0 `
-                        -Context (Get-ScheduleContext)
+                        -Context (Get-ScheduleContext -Now $restDoneAt)
+
+                    $postRestAwaySecs = ([datetime]::Now - $restDoneAt).TotalSeconds
+                    if ($postRestAwaySecs -ge $AppState.IdleThresholdSecs) {
+                        $rtn = Show-ReturnForm -AppState $AppState -IdleMinutes ($postRestAwaySecs / 60) -IsQuickBreak $false -RemainingMinutes 0
+                        Write-SessionLog -AppState $AppState `
+                            -EventCategory 'Away' -EventDetail $rtn.Reason `
+                            -DurationSecs $postRestAwaySecs -Notes $rtn.Notes -LogDurationSecs $rtn.LogDuration `
+                            -Context (Get-ScheduleContext)
+                        Invoke-EndOfDay -Reason $rtn.Reason -AppState $AppState -TrayIcon $trayIcon
+                    }
                     $restCompleted = $true
                 }
             }
@@ -293,9 +348,12 @@ while ($true) {
                 -Notes $rtn.Notes -Context (Get-ScheduleContext)
         }
 
-        $AppState.LastBreak         = [datetime]::Now
-        $AppState.FocusSessionStart = [datetime]::Now
-        $AppState.LastActiveTime    = [datetime]::Now
+        $now                        = [datetime]::Now
+        $AppState.LastBreak         = $now
+        $AppState.FocusSessionStart = $now
+        $AppState.LastActiveTime    = $now
+        $AppState.ManualInterrupt   = $false
+        $AppState.IsModalOpen       = $false
     }
 
     Start-Sleep -Milliseconds 1000

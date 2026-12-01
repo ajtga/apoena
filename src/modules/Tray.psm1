@@ -6,6 +6,11 @@
 # Dependencies  : Persistence.psm1 (Get-AllKeyResultsMap),
 #                 ScheduleRules.psm1 (Get-FormattedDuration).
 
+$script:TrayAppState = $null
+$script:TrayIconRef  = $null
+$script:ItemKrsRef   = $null
+$script:ItemPauseRef = $null
+
 function New-TrayIcon {
     <#
     .SYNOPSIS
@@ -23,27 +28,51 @@ function New-TrayIcon {
         [hashtable]$AppState
     )
 
+    $script:TrayAppState = $AppState
+
     $components  = New-Object System.ComponentModel.Container
     $contextMenu = New-Object System.Windows.Forms.ContextMenuStrip($components)
 
     $itemKrs = $contextMenu.Items.Add('Manage Key Results...')
     $itemKrs.Add_Click({
-        Show-KeyResultsForm -AppState $AppState
-        $AppState.LastActiveTime = [datetime]::Now
+        if ($script:TrayAppState.IsModalOpen) { return }
+        $script:TrayAppState.IsModalOpen = $true
+        try {
+            Show-KeyResultsForm -AppState $script:TrayAppState
+        }
+        finally {
+            $script:TrayAppState.IsModalOpen    = $false
+            $script:TrayAppState.LastActiveTime = [datetime]::Now
+        }
     })
+    $script:ItemKrsRef = $itemKrs
 
     $itemPause = $contextMenu.Items.Add('Pause / Log Break')
-    $itemPause.Add_Click({ $AppState.ManualInterrupt = $true })
+    $itemPause.Add_Click({
+        if ($script:TrayAppState.IsModalOpen) { return }
+        $script:TrayAppState.ManualInterrupt = $true
+    })
+    $script:ItemPauseRef = $itemPause
 
     $itemExit = $contextMenu.Items.Add('Exit')
     $itemExit.Add_Click({
-        Write-SessionLog -AppState $AppState `
-            -EventCategory 'System' -EventDetail 'Exit' `
-            -DurationSecs 0 -Notes 'Manual tray exit' -LogDurationSecs 0 `
-            -Context (Get-ScheduleContext)
-        $trayIcon.Visible = $false
-        $trayIcon.Dispose()
+        if ($script:TrayAppState -and $script:TrayAppState.HasLoggedStart) {
+            Write-SessionLog -AppState $script:TrayAppState `
+                -EventCategory 'System' -EventDetail 'Exit' `
+                -DurationSecs 0 -Notes 'Manual tray exit' -LogDurationSecs 0 `
+                -Context (Get-ScheduleContext)
+        }
+        if ($script:TrayIconRef) {
+            $script:TrayIconRef.Visible = $false
+            $script:TrayIconRef.Dispose()
+        }
         [System.Environment]::Exit(0)
+    })
+
+    $contextMenu.Add_Opening({
+        $canInteract = (-not $script:TrayAppState.IsModalOpen)
+        if ($script:ItemKrsRef)   { $script:ItemKrsRef.Enabled   = $canInteract }
+        if ($script:ItemPauseRef) { $script:ItemPauseRef.Enabled = $canInteract }
     })
 
     $trayIcon                  = New-Object System.Windows.Forms.NotifyIcon($components)
@@ -52,6 +81,7 @@ function New-TrayIcon {
     $trayIcon.Text             = 'Apoena'
     $trayIcon.Visible          = $true
 
+    $script:TrayIconRef = $trayIcon
     return $trayIcon
 }
 
@@ -81,12 +111,12 @@ function Update-TrayTooltip {
     $timeStr       = if ($ts.TotalHours -ge 1) { $ts.ToString('hh\:mm\:ss') } else { $ts.ToString('mm\:ss') }
 
     $krInfo = ''
-    if ($AppState.CurrentKrId) {
+    if ($AppState.CurrentKrId -and $AppState.CurrentGlobalId) {
         $map = Get-AllKeyResultsMap -AppState $AppState
-        $kr  = $map[$AppState.CurrentGlobalId]
+        $kr  = $map[[int]$AppState.CurrentGlobalId]
         if ($kr) { $krInfo = "`nFocus: [$($AppState.CurrentKrId)] $($kr.Description)" }
     }
-    else {
+    elseif (-not $AppState.CurrentKrId) {
         $krInfo = "`nFocus: Unplanned / Distraction"
     }
 
