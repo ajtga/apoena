@@ -185,6 +185,18 @@ try {
     Assert-Equal $activeAfterDone.Count 1      'Active KRs excludes completed KR'
     Assert-Equal $allToday.Count        2      'IncludeCompleted returns both KRs'
     Assert-Equal $mapAfterDone[1].Status 'Done' 'Get-AllKeyResultsMap reflects Done status'
+
+    $kr2Remove = Add-KeyResult -AppState $defaultState -Category 'KPI' -Description 'Update checklist' -GlobalId 2 -Status 'Inactive'
+    Assert-Equal $kr2Remove 'KR-2' 'Deactivating KR reuses today KR-2 ID'
+    $activeAfterRemove = Get-TodayKeyResults -AppState $defaultState
+    $allAfterRemove    = Get-TodayKeyResults -AppState $defaultState -IncludeCompleted $true
+    Assert-Equal $activeAfterRemove.Count 0 'Active KRs excludes Inactive KR'
+    Assert-Equal $allAfterRemove.Count    1 'IncludeCompleted excludes Inactive KR (keeps only Done KR-1)'
+
+    $kr2Reactivate = Add-KeyResult -AppState $defaultState -Category 'KPI' -Description 'Update checklist' -GlobalId 2 -Status 'Active'
+    Assert-Equal $kr2Reactivate 'KR-2' 'Re-activating KR reuses today KR-2 ID'
+    $activeAfterReactivate = Get-TodayKeyResults -AppState $defaultState
+    Assert-Equal $activeAfterReactivate.Count 1 'Re-activated KR appears in active KRs again'
 }
 finally {
     [System.Threading.Thread]::CurrentThread.CurrentCulture = $originalCulture

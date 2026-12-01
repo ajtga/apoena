@@ -77,7 +77,7 @@ if ($isSameDayRestart) {
 else {
     $todayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
     if ($todayKrs.Count -eq 0) {
-        Show-KeyResultsForm -AppState $AppState
+        Show-KeyResultsForm -AppState $AppState -IsStartup
         $todayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
         if ($todayKrs.Count -eq 0) {
             Write-SessionLog -AppState $AppState `

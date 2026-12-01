@@ -19,8 +19,7 @@ Use this checklist to verify WinForms dialogs, Win32 idle/lock behavior, and sys
 ### 1. Startup & Single Instance
 
 - [ ] **Fresh start (no prior logs):** Delete or move `src/apoena-log.csv` and `src/apoena-krs-log.csv`, then launch `start-apoena.cmd`. **Daily Key Results Planning** opens automatically.
-- [ ] **Startup KR validation:** Clicking **Close / Start Day** with 0 Key Results shows *"You must define at least one Key Result to start your day."* and keeps the planning window open.
-- [ ] **Aborting startup:** Clicking the `X` close button with 0 Key Results prompts to exit; **No** keeps the window open, **Yes** exits cleanly, disposes the tray icon, and logs `System` / `Exit`.
+- [ ] **Startup KR validation:** Clicking **Close / Start Day** or the `X` close button with 0 Key Results shows *"You must define at least one Key Result to start your day. Use the system tray icon to exit Apoena."* and keeps the planning window open (exiting Apoena is only possible via the system tray **Exit** menu).
 - [ ] **First focus session prompt:** After defining at least one KR and clicking **Close / Start Day**, **Start Your First Focus Session** appears, followed by *"Welcome to Apoena! Have a great day at work..."* showing the configured duration.
 - [ ] **Single-instance guard:** Launching `start-apoena.cmd` while Apoena is already running shows *"Apoena is already running in the system tray."* without creating a second tray icon.
 - [ ] **Same-day restart:** Exiting (`tray -> Exit`) and relaunching on the same day opens **Welcome Back** (*"Apoena was already running today. What happened since it closed?"*), logs `System` / `Resumed`, and continues `SessionIndex` and `DaySequence`.

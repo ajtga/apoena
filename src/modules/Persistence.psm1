@@ -347,7 +347,7 @@ function Get-TodayKeyResults {
     foreach ($gId in $todayGlobalIds.Keys) {
         $gIdInt = [int]$gId
         $latest = $map[$gIdInt]
-        if ($latest -and ($IncludeCompleted -or $latest.Status -eq 'Active')) {
+        if ($latest -and ($latest.Status -eq 'Active' -or ($IncludeCompleted -and $latest.Status -eq 'Done'))) {
             $krs += [PSCustomObject]@{
                 Timestamp   = $latest.Timestamp
                 Date        = $latest.Date
@@ -382,7 +382,7 @@ function Add-KeyResult {
         Optional. Provide the existing GlobalID to update an existing KR
         (e.g. when re-activating a previous day's KR or marking it Done).
     .PARAMETER Status
-        "Active" (default) or "Done".
+        "Active" (default), "Done", or "Inactive" (removed from today's list).
     .OUTPUTS
         [string] The KR-N identifier assigned to this entry.
     #>

@@ -129,14 +129,18 @@ function Show-KeyResultsForm {
     <#
     .SYNOPSIS
         Shows the Daily Key Results Planning dialog.
-        Allows adding new KRs and re-activating previous unfinished KRs.
-        Blocks closing if no KRs exist (user must define at least one to proceed).
+        Allows adding, removing, and re-activating Key Results.
+        When -IsStartup is set, blocks closing until at least one KR exists.
     .PARAMETER AppState
         Application state (reads KRCategories; delegates to Persistence functions).
+    .PARAMETER IsStartup
+        When set, enforces at least one KR before closing (startup flow).
     #>
     param(
         [Parameter(Mandatory = $true)]
-        [hashtable]$AppState
+        [hashtable]$AppState,
+
+        [switch]$IsStartup
     )
 
     $form                 = New-Object System.Windows.Forms.Form
@@ -156,7 +160,14 @@ function Show-KeyResultsForm {
 
     $lstKrs          = New-Object System.Windows.Forms.ListBox
     $lstKrs.Location = New-Object System.Drawing.Point(10, 30)
-    $lstKrs.Size     = New-Object System.Drawing.Size(380, 100)
+    $lstKrs.Size     = New-Object System.Drawing.Size(300, 100)
+
+    $btnRemove          = New-Object System.Windows.Forms.Button
+    $btnRemove.Text     = 'Remove'
+    $btnRemove.Location = New-Object System.Drawing.Point(320, 30)
+    $btnRemove.Size     = New-Object System.Drawing.Size(70, 24)
+    $btnRemove.Enabled  = $false
+    $form.Controls.Add($btnRemove)
 
     $loadKrs = {
         $lstKrs.Items.Clear()
@@ -165,8 +176,10 @@ function Show-KeyResultsForm {
             $statusPrefix = if ($kr.Status -eq 'Done') { '[Done] ' } else { '' }
             $lstKrs.Items.Add("$statusPrefix[$($kr.KeyResultID)] ($($kr.Category)) $($kr.Description)") | Out-Null
         }
+        $btnRemove.Enabled = ($lstKrs.SelectedIndex -ge 0)
     }
     & $loadKrs
+    $lstKrs.Add_SelectedIndexChanged({ $btnRemove.Enabled = ($lstKrs.SelectedIndex -ge 0) })
     $form.Controls.Add($lstKrs)
 
     $lblCat             = New-Object System.Windows.Forms.Label
@@ -219,7 +232,7 @@ function Show-KeyResultsForm {
         $todayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
         foreach ($kr in $todayKrs) { $todayIds[$kr.GlobalID] = $true }
 
-        $unfinished = $map.Values | Where-Object { $_.Status -eq 'Active' -and -not $todayIds[$_.GlobalID] }
+        $unfinished = $map.Values | Where-Object { ($_.Status -eq 'Active' -or $_.Status -eq 'Inactive') -and -not $todayIds[$_.GlobalID] }
         foreach ($kr in $unfinished) {
             $cmbPrev.Items.Add("[Global ID: $($kr.GlobalID)] ($($kr.Category)) $($kr.Description)") | Out-Null
         }
@@ -264,44 +277,43 @@ function Show-KeyResultsForm {
         }
     })
 
+    $btnRemove.Add_Click({
+        if ($lstKrs.SelectedItem -and $lstKrs.SelectedItem.ToString() -match '\[(KR-\d+)\]') {
+            $selectedKrId = $Matches[1]
+            $todayKrs     = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
+            $kr           = $todayKrs | Where-Object { $_.KeyResultID -eq $selectedKrId } | Select-Object -First 1
+            if ($kr) {
+                Add-KeyResult -AppState $AppState -Category $kr.Category -Description $kr.Description -GlobalId $kr.GlobalID -Status 'Inactive' | Out-Null
+                & $loadKrs
+                & $loadPrevKrs
+            }
+        }
+    })
+
     $btnClose          = New-Object System.Windows.Forms.Button
-    $btnClose.Text     = 'Close / Start Day'
+    $btnClose.Text     = if ($IsStartup) { 'Close / Start Day' } else { 'Close' }
     $btnClose.Location = New-Object System.Drawing.Point(150, 290)
     $btnClose.Size     = New-Object System.Drawing.Size(120, 30)
     $btnClose.Add_Click({
-        $todayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
-        if ($todayKrs.Count -eq 0) {
-            [System.Windows.Forms.MessageBox]::Show(
-                $form,
-                'You must define at least one Key Result to start your day.',
-                'Key Result Required',
-                [System.Windows.Forms.MessageBoxButtons]::OK,
-                [System.Windows.Forms.MessageBoxIcon]::Warning
-            ) | Out-Null
-        }
-        else {
-            $form.DialogResult = [System.Windows.Forms.DialogResult]::OK
-            $form.Close()
-        }
+        $form.DialogResult = [System.Windows.Forms.DialogResult]::OK
+        $form.Close()
     })
     $form.Controls.Add($btnClose)
     $form.AcceptButton = $btnClose
 
     $form.Add_FormClosing({
         param($evtSender, $e)
-        if ($form.DialogResult -ne [System.Windows.Forms.DialogResult]::OK) {
+        if ($IsStartup) {
             $todayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
             if ($todayKrs.Count -eq 0) {
-                $confirm = [System.Windows.Forms.MessageBox]::Show(
+                [System.Windows.Forms.MessageBox]::Show(
                     $form,
-                    'Closing this window will exit Apoena completely. Are you sure you want to exit?',
-                    'Exit Apoena?',
-                    [System.Windows.Forms.MessageBoxButtons]::YesNo,
-                    [System.Windows.Forms.MessageBoxIcon]::Question
-                )
-                if ($confirm -eq [System.Windows.Forms.DialogResult]::No) {
-                    $e.Cancel = $true
-                }
+                    'You must define at least one Key Result to start your day. Use the system tray icon to exit Apoena.',
+                    'Key Result Required',
+                    [System.Windows.Forms.MessageBoxButtons]::OK,
+                    [System.Windows.Forms.MessageBoxIcon]::Warning
+                ) | Out-Null
+                $e.Cancel = $true
             }
         }
     })
