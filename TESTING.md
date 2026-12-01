@@ -41,13 +41,13 @@ Use this checklist to verify WinForms dialogs, Win32 idle/lock behavior, and sys
   - Pressing `Enter` in **What did you accomplish?** moves focus to the next control.
   - Pressing `Enter` in **Plan to focus on next Key Result** moves focus to **What do you plan to do next?**.
   - Pressing `Enter` in **What do you plan to do next?** moves focus to **Quick Break** (or **Eye Rest (20s)**).
-  - Pressing `Enter` in **Welcome Back** / **Quick Break Over - Welcome Back!** submits **Log and Resume**.
+  - Pressing `Enter` in **Welcome Back** / **Quick Break Over** submits **Log and Resume**.
 - [ ] **Distraction tracking:** Selecting `[None] Unplanned / Distraction` (on startup or next KR) or checking **Unplanned / Distracted** logs `IsDistraction = True` in `src/apoena-log.csv` and updates the tray tooltip to `Focus: Unplanned / Distraction`.
 
 ### 4. Eye Rest, Quick Break & Idle Detection
 
 - [ ] **20-20-20 Eye Rest:** Clicking **Eye Rest (20s)** waits 20 seconds without input, then shows **Break Over** and logs `Eye Rest` / `Complete`. Moving the mouse or pressing a key mid-rest prompts to restart or switch to a physical break.
-- [ ] **Quick Break & Return form:** Clicking **Quick Break** opens **Quick Break Type**, enforces `QuickBreakMinMinutes` (with **Lock Now** available), and shows **Quick Break Over - Welcome Back!** with a **Log and Resume** button (no double space or underlined mnemonic character).
+- [ ] **Quick Break & Return form:** Clicking **Quick Break** opens **Quick Break Type**, enforces `QuickBreakMinMinutes` (with **Lock Now** available), and shows **Quick Break Over** with a **Log and Resume** button (no double space or underlined mnemonic character).
 - [ ] **Idle detection:** Leaving the system idle past `IdleThresholdMinutes` logs `Focus Session` / `Partial (Idle Detected)`, pauses monitoring until OK, and opens **Welcome Back!** to record an `Away` reason.
 
 ### 5. Tray & Exit

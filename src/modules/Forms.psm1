@@ -1130,8 +1130,8 @@ function Show-ReturnForm {
 
     $formStart            = [datetime]::Now
     $form                 = New-Object System.Windows.Forms.Form
-    $form.Text            = if ($IsQuickBreak) { 'Quick Break Over - Welcome Back!' } else { 'Welcome Back - Away Period Logged' }
-    $formHeight           = if ($IsQuickBreak) { 220 } else { 260 }
+    $form.Text            = if ($IsQuickBreak) { 'Quick Break Over' } else { 'Away Period Logged' }
+    $formHeight           = if ($IsQuickBreak) { 235 } else { 275 }
     $form.Size            = New-Object System.Drawing.Size(300, $formHeight)
     $form.StartPosition   = 'CenterScreen'
     $form.TopMost         = $true
@@ -1139,11 +1139,20 @@ function Show-ReturnForm {
     $form.MaximizeBox     = $false
     $form.MinimizeBox     = $false
 
-    $lblPlan          = New-Object System.Windows.Forms.Label
-    $lblPlan.Text     = "You planned to work on next:`n$($AppState.LastPlannedTask)"
-    $lblPlan.Location = New-Object System.Drawing.Point(10, 10)
-    $lblPlan.Size     = New-Object System.Drawing.Size(260, 35)
-    $form.Controls.Add($lblPlan)
+    $lblPlanTitle          = New-Object System.Windows.Forms.Label
+    $lblPlanTitle.Text     = 'Next planned task:'
+    $lblPlanTitle.Location = New-Object System.Drawing.Point(10, 10)
+    $lblPlanTitle.AutoSize = $true
+    $form.Controls.Add($lblPlanTitle)
+
+    $txtPlanPreview           = New-Object System.Windows.Forms.TextBox
+    $txtPlanPreview.Text      = $AppState.LastPlannedTask
+    $txtPlanPreview.Location  = New-Object System.Drawing.Point(10, 28)
+    $txtPlanPreview.Size      = New-Object System.Drawing.Size(260, 22)
+    $txtPlanPreview.ReadOnly  = $true
+    $txtPlanPreview.TabStop   = $false
+    $txtPlanPreview.Font      = New-Object System.Drawing.Font($form.Font, [System.Drawing.FontStyle]::Bold)
+    $form.Controls.Add($txtPlanPreview)
 
     $lbl          = New-Object System.Windows.Forms.Label
     $minsRounded  = [math]::Round($IdleMinutes)
@@ -1152,7 +1161,7 @@ function Show-ReturnForm {
     } else {
         "Away for $minsRounded min. What were you doing?"
     }
-    $lbl.Location = New-Object System.Drawing.Point(10, 50)
+    $lbl.Location = New-Object System.Drawing.Point(10, 62)
     $lbl.Size     = New-Object System.Drawing.Size(260, 20)
     $form.Controls.Add($lbl)
 
@@ -1161,15 +1170,15 @@ function Show-ReturnForm {
         $cmb               = New-Object System.Windows.Forms.ComboBox
         $cmb.Items.AddRange($AppState.AwayReasons)
         $cmb.SelectedIndex = 0
-        $cmb.Location      = New-Object System.Drawing.Point(10, 75)
+        $cmb.Location      = New-Object System.Drawing.Point(10, 87)
         $cmb.Size          = New-Object System.Drawing.Size(260, 20)
         $cmb.DropDownStyle = 'DropDownList'
         $form.Controls.Add($cmb)
     }
 
-    $notesLabelY       = if ($IsQuickBreak) { 80 } else { 105 }
-    $notesBoxY         = if ($IsQuickBreak) { 100 } else { 125 }
-    $btnY              = if ($IsQuickBreak) { 135 } else { 165 }
+    $notesLabelY       = if ($IsQuickBreak) { 92 } else { 117 }
+    $notesBoxY         = if ($IsQuickBreak) { 112 } else { 137 }
+    $btnY              = if ($IsQuickBreak) { 147 } else { 177 }
 
     $lblNotes          = New-Object System.Windows.Forms.Label
     $lblNotes.Text     = if ($IsQuickBreak) { 'Notes (optional):' } else { 'Notes:' }
