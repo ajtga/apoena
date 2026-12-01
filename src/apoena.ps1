@@ -75,6 +75,13 @@ if ($isSameDayRestart) {
     ) | Out-Null
 }
 else {
+    [System.Windows.Forms.MessageBox]::Show(
+        "Welcome to Apoena! Have a great day at work.`n`nI'll monitor your routine and remind you to take breaks.",
+        'Apoena Started',
+        [System.Windows.Forms.MessageBoxButtons]::OK,
+        [System.Windows.Forms.MessageBoxIcon]::Information
+    ) | Out-Null
+
     $todayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
     if ($todayKrs.Count -eq 0) {
         Show-KeyResultsForm -AppState $AppState -IsStartup
@@ -96,8 +103,8 @@ else {
 
     $focusTimeStr = Get-FormattedDuration $AppState.FocusSessionSecs
     [System.Windows.Forms.MessageBox]::Show(
-        "Welcome to Apoena! Have a great day at work.`n`nI'll monitor your routine and remind you to take breaks. Your first focus session has started and will last for $focusTimeStr.",
-        'Apoena Started',
+        "Your first focus session has started! It will last for $focusTimeStr.",
+        'Focus Session Started',
         [System.Windows.Forms.MessageBoxButtons]::OK,
         [System.Windows.Forms.MessageBoxIcon]::Information
     ) | Out-Null

@@ -515,7 +515,7 @@ function Show-StartSessionForm {
     $form.MinimizeBox     = $false
 
     $lbl          = New-Object System.Windows.Forms.Label
-    $lbl.Text     = 'Welcome to Apoena! Select your starting Key Result and task:'
+    $lbl.Text     = 'Select your starting Key Result and task:'
     $lbl.Location = New-Object System.Drawing.Point(10, 10)
     $lbl.Size     = New-Object System.Drawing.Size(340, 35)
     $form.Controls.Add($lbl)
