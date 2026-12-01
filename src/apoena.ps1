@@ -241,7 +241,7 @@ while ($true) {
                         $breakStart = [datetime]::Now
                         Invoke-EnforcedBreak -DurationSecs $AppState.QuickBreakMinSecs -Context 'Break' -WaitForReturn
                         $awaySecs   = ([datetime]::Now - $breakStart).TotalSeconds
-                        $rtn        = Show-ReturnForm -AppState $AppState -IdleMinutes ($awaySecs / 60) -IsQuickBreak $true
+                        $rtn        = Show-ReturnForm -AppState $AppState -IdleMinutes ($awaySecs / 60) -IsQuickBreak $true -BreakType $qbResult.Type
                         Write-SessionLog -AppState $AppState `
                             -EventCategory 'Quick Break' -EventDetail $qbResult.Type `
                             -DurationSecs $awaySecs -LogDurationSecs ($rtn.LogDuration + $qbResult.LogDuration) `
@@ -274,7 +274,7 @@ while ($true) {
             $breakStart = [datetime]::Now
             Invoke-EnforcedBreak -DurationSecs $AppState.QuickBreakMinSecs -Context 'Break' -WaitForReturn
             $awaySecs   = ([datetime]::Now - $breakStart).TotalSeconds
-            $rtn        = Show-ReturnForm -AppState $AppState -IdleMinutes ($awaySecs / 60) -IsQuickBreak $true
+            $rtn        = Show-ReturnForm -AppState $AppState -IdleMinutes ($awaySecs / 60) -IsQuickBreak $true -BreakType $qbResult.Type
             Write-SessionLog -AppState $AppState `
                 -EventCategory 'Quick Break' -EventDetail $qbResult.Type `
                 -DurationSecs $awaySecs -LogDurationSecs ($rtn.LogDuration + $qbResult.LogDuration) `

@@ -1021,13 +1021,16 @@ function Show-ReturnForm {
     <#
     .SYNOPSIS
         Shown after an away period (idle, quick break, or manual pause).
-        Asks the user to categorize what they were doing.
+        Asks the user to categorize what they were doing (unless it was a
+        Quick Break, whose category was already chosen before leaving).
     .PARAMETER AppState
         Application state (reads AwayReasons, LastPlannedTask).
     .PARAMETER IdleMinutes
         How long the user was away, in minutes (for display only).
     .PARAMETER IsQuickBreak
-        $true to show "Quick Break Over" wording; $false for the generic away wording.
+        $true to skip the category dropdown and only ask for optional notes.
+    .PARAMETER BreakType
+        Optional Quick Break category chosen beforehand (for display).
     .OUTPUTS
         @{ Reason; Notes; LogDuration }
     #>
@@ -1036,13 +1039,15 @@ function Show-ReturnForm {
         [hashtable]$AppState,
 
         [double]$IdleMinutes  = 0,
-        [bool]  $IsQuickBreak = $false
+        [bool]  $IsQuickBreak = $false,
+        [string]$BreakType    = ''
     )
 
     $formStart            = [datetime]::Now
     $form                 = New-Object System.Windows.Forms.Form
     $form.Text            = if ($IsQuickBreak) { 'Quick Break Over - Welcome Back!' } else { 'Welcome Back - Away Period Logged' }
-    $form.Size            = New-Object System.Drawing.Size(300, 260)
+    $formHeight           = if ($IsQuickBreak) { 220 } else { 260 }
+    $form.Size            = New-Object System.Drawing.Size(300, $formHeight)
     $form.StartPosition   = 'CenterScreen'
     $form.TopMost         = $true
     $form.FormBorderStyle = 'FixedDialog'
@@ -1056,37 +1061,45 @@ function Show-ReturnForm {
     $form.Controls.Add($lblPlan)
 
     $lbl          = New-Object System.Windows.Forms.Label
+    $minsRounded  = [math]::Round($IdleMinutes)
     $lbl.Text     = if ($IsQuickBreak) {
-        'Break logged. What were you doing?'
+        if ($BreakType) { "$BreakType break logged ($minsRounded min)." } else { "Break logged ($minsRounded min)." }
     } else {
-        "Away for $([math]::Round($IdleMinutes)) min. What were you doing?"
+        "Away for $minsRounded min. What were you doing?"
     }
     $lbl.Location = New-Object System.Drawing.Point(10, 50)
     $lbl.Size     = New-Object System.Drawing.Size(260, 20)
     $form.Controls.Add($lbl)
 
-    $cmb               = New-Object System.Windows.Forms.ComboBox
-    $cmb.Items.AddRange($AppState.AwayReasons)
-    $cmb.SelectedIndex = 0
-    $cmb.Location      = New-Object System.Drawing.Point(10, 75)
-    $cmb.Size          = New-Object System.Drawing.Size(260, 20)
-    $cmb.DropDownStyle = 'DropDownList'
-    $form.Controls.Add($cmb)
+    $cmb = $null
+    if (-not $IsQuickBreak) {
+        $cmb               = New-Object System.Windows.Forms.ComboBox
+        $cmb.Items.AddRange($AppState.AwayReasons)
+        $cmb.SelectedIndex = 0
+        $cmb.Location      = New-Object System.Drawing.Point(10, 75)
+        $cmb.Size          = New-Object System.Drawing.Size(260, 20)
+        $cmb.DropDownStyle = 'DropDownList'
+        $form.Controls.Add($cmb)
+    }
+
+    $notesLabelY       = if ($IsQuickBreak) { 80 } else { 105 }
+    $notesBoxY         = if ($IsQuickBreak) { 100 } else { 125 }
+    $btnY              = if ($IsQuickBreak) { 135 } else { 165 }
 
     $lblNotes          = New-Object System.Windows.Forms.Label
-    $lblNotes.Text     = 'Notes:'
-    $lblNotes.Location = New-Object System.Drawing.Point(10, 105)
+    $lblNotes.Text     = if ($IsQuickBreak) { 'Notes (optional):' } else { 'Notes:' }
+    $lblNotes.Location = New-Object System.Drawing.Point(10, $notesLabelY)
     $lblNotes.AutoSize = $true
     $form.Controls.Add($lblNotes)
 
     $txtNotes          = New-Object System.Windows.Forms.TextBox
-    $txtNotes.Location = New-Object System.Drawing.Point(10, 125)
+    $txtNotes.Location = New-Object System.Drawing.Point(10, $notesBoxY)
     $txtNotes.Size     = New-Object System.Drawing.Size(260, 20)
     $form.Controls.Add($txtNotes)
 
     $btn               = New-Object System.Windows.Forms.Button
     $btn.Text          = 'Log and Resume'
-    $btn.Location      = New-Object System.Drawing.Point(80, 165)
+    $btn.Location      = New-Object System.Drawing.Point(80, $btnY)
     $btn.Size          = New-Object System.Drawing.Size(120, 30)
     $btn.DialogResult  = [System.Windows.Forms.DialogResult]::OK
     $form.Controls.Add($btn)
@@ -1094,8 +1107,9 @@ function Show-ReturnForm {
 
     $form.ShowDialog() | Out-Null
     $logDur = ([datetime]::Now - $formStart).TotalSeconds
+    $reason = if ($IsQuickBreak) { $BreakType } else { $cmb.SelectedItem.ToString() }
 
-    return @{ Reason = $cmb.SelectedItem.ToString(); Notes = $txtNotes.Text; LogDuration = $logDur }
+    return @{ Reason = $reason; Notes = $txtNotes.Text; LogDuration = $logDur }
 }
 
 # ---------------------------------------------------------------------------
