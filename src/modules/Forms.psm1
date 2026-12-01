@@ -15,11 +15,46 @@
 #   inside these event-handler scriptblocks, so these $global: variables
 #   are intentionally kept.
 
+function Resolve-SelectedKr {
+    <#
+    .SYNOPSIS
+        Extracts the daily KeyResultID (KR-N) and GlobalID from a ComboBox item.
+        Safely ignores status prefixes such as "[Done] " and falls back to the
+        active session's GlobalID if a session crossed midnight.
+    #>
+    param(
+        [string]$SelectedText,
+
+        [Parameter(Mandatory = $true)]
+        [hashtable]$AppState
+    )
+
+    if ([string]::IsNullOrWhiteSpace($SelectedText) -or $SelectedText -eq '[None] Unplanned / Distraction') {
+        return @{ KeyResultID = ''; GlobalID = '' }
+    }
+
+    if ($SelectedText -match '\[(KR-\d+)\]') {
+        $krId     = $Matches[1]
+        $todayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
+        $matched  = $todayKrs | Where-Object { $_.KeyResultID -eq $krId } | Select-Object -First 1
+        if ($matched) {
+            return @{ KeyResultID = $krId; GlobalID = $matched.GlobalID }
+        }
+        if ($krId -eq $AppState.CurrentKrId -and $AppState.CurrentGlobalId) {
+            return @{ KeyResultID = $krId; GlobalID = $AppState.CurrentGlobalId }
+        }
+        return @{ KeyResultID = $krId; GlobalID = '' }
+    }
+
+    return @{ KeyResultID = ''; GlobalID = '' }
+}
+
 function New-PresenceEnforcementTimer {
     <#
     .SYNOPSIS
         Creates and starts a WinForms Timer that pulls a dialog back to the
         foreground (beep + taskbar flash) if the user works in another window.
+        Stays silent whenever any Apoena dialog (including child modals) is active.
     #>
     param(
         [Parameter(Mandatory = $true)]
@@ -35,11 +70,12 @@ function New-PresenceEnforcementTimer {
         param($evtSender, $e)
         $targetForm = $evtSender.Tag
         if ($null -eq $targetForm -or $targetForm.IsDisposed -or $targetForm.ContainsFocus) { return }
+        if ($null -ne [System.Windows.Forms.Form]::ActiveForm) { return }
         if ((Get-IdleSeconds) -lt 2.5) {
             $screen               = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
             $targetForm.Location  = New-Object System.Drawing.Point(
-                [int](($screen.Width  - $targetForm.Width)  / 2),
-                [int](($screen.Height - $targetForm.Height) / 2)
+                ($screen.Left + [int](($screen.Width  - $targetForm.Width)  / 2)),
+                ($screen.Top  + [int](($screen.Height - $targetForm.Height) / 2))
             )
             $targetForm.WindowState = [System.Windows.Forms.FormWindowState]::Minimized
             $targetForm.WindowState = [System.Windows.Forms.FormWindowState]::Normal
@@ -80,17 +116,15 @@ function Invoke-EnforcedBreak {
         [switch]$WaitForReturn
     )
 
-    $global:sessionLocked   = Invoke-LockWorkStation
-    $global:sessionUnlocked = $false
-
-    if ($DurationSecs -le 0 -and (-not $WaitForReturn -or -not $global:sessionLocked)) { return }
-
-    $breakStart = [datetime]::Now
+    $global:sessionLocked         = $false
+    $global:sessionActuallyLocked = $false
+    $global:sessionUnlocked       = $false
 
     $handler = Register-ObjectEvent -InputObject ([Microsoft.Win32.SystemEvents]) `
         -EventName 'SessionSwitch' -Action {
             if ($Event.SourceEventArgs.Reason -eq 'SessionLock') {
-                $global:sessionLocked = $true
+                $global:sessionLocked         = $true
+                $global:sessionActuallyLocked = $true
             }
             elseif ($Event.SourceEventArgs.Reason -eq 'SessionUnlock') {
                 $global:sessionLocked   = $false
@@ -99,8 +133,24 @@ function Invoke-EnforcedBreak {
         }
 
     try {
+        $lockAttemptStart     = [datetime]::Now
+        $lockInitiated        = Invoke-LockWorkStation
+        $global:sessionLocked = [bool]$lockInitiated
+
+        if ($DurationSecs -le 0 -and (-not $WaitForReturn -or -not $lockInitiated)) { return }
+
+        $breakStart = [datetime]::Now
+
         while ($true) {
             [System.Windows.Forms.Application]::DoEvents()
+
+            # LockWorkStation executes asynchronously; if SessionLock never arrived within
+            # 5 seconds (e.g. over RDP or policy restriction), clear sessionLocked so
+            # -WaitForReturn will not hang indefinitely once DurationSecs elapses.
+            if ($global:sessionLocked -and -not $global:sessionActuallyLocked -and
+                (([datetime]::Now - $lockAttemptStart).TotalSeconds -ge 5)) {
+                $global:sessionLocked = $false
+            }
 
             $elapsed = ([datetime]::Now - $breakStart).TotalSeconds
             if ($elapsed -ge $DurationSecs) {
@@ -108,7 +158,7 @@ function Invoke-EnforcedBreak {
             }
             elseif ($global:sessionUnlocked) {
                 $global:sessionUnlocked = $false
-                $remaining = [math]::Round($DurationSecs - $elapsed)
+                $remaining = [math]::Max(1, [math]::Round($DurationSecs - $elapsed))
 
                 $form = New-Object System.Windows.Forms.Form
                 $form.Size            = New-Object System.Drawing.Size(350, 180)
@@ -117,6 +167,7 @@ function Invoke-EnforcedBreak {
                 $form.FormBorderStyle = 'FixedDialog'
                 $form.MaximizeBox     = $false
                 $form.MinimizeBox     = $false
+                $form.ControlBox      = $false
                 $form.Text            = if ($Context -eq 'Pause') { 'Minimum Pause Enforced' } else { 'Break Not Over' }
 
                 $lbl          = New-Object System.Windows.Forms.Label
@@ -135,27 +186,36 @@ function Invoke-EnforcedBreak {
                 $alertStart = [datetime]::Now
                 while ($form.Visible) {
                     [System.Windows.Forms.Application]::DoEvents()
+                    $nowElapsed     = ([datetime]::Now - $breakStart).TotalSeconds
+                    if ($nowElapsed -ge $DurationSecs) { $form.Close(); break }
+                    $remNow         = [math]::Max(1, [math]::Ceiling($DurationSecs - $nowElapsed))
                     $alertElapsed   = ([datetime]::Now - $alertStart).TotalSeconds
                     $alertRemaining = 5 - $alertElapsed
                     if ($alertRemaining -le 0) { $form.Close(); break }
 
                     $lbl.Text = if ($Context -eq 'Pause') {
-                        "The minimum pause duration has not elapsed yet. $remaining seconds remaining.`n`nLocking again in $([math]::Ceiling($alertRemaining))s..."
+                        "The minimum pause duration has not elapsed yet. $remNow seconds remaining.`n`nLocking again in $([math]::Ceiling($alertRemaining))s..."
                     } else {
-                        "Your break is not over yet. $remaining seconds remaining.`n`nLocking again in $([math]::Ceiling($alertRemaining))s..."
+                        "Your break is not over yet. $remNow seconds remaining.`n`nLocking again in $([math]::Ceiling($alertRemaining))s..."
                     }
                     Start-Sleep -Milliseconds 100
                 }
 
                 $form.Dispose()
-                $global:sessionLocked = Invoke-LockWorkStation
+
+                if ((([datetime]::Now - $breakStart).TotalSeconds -lt $DurationSecs) -and -not $global:sessionLocked) {
+                    $global:sessionActuallyLocked = $false
+                    $lockAttemptStart             = [datetime]::Now
+                    $global:sessionLocked         = [bool](Invoke-LockWorkStation)
+                }
             }
 
             Start-Sleep -Milliseconds 500
         }
     }
     finally {
-        Unregister-Event -SourceIdentifier $handler.Name
+        Unregister-Event -SourceIdentifier $handler.Name -ErrorAction SilentlyContinue
+        Remove-Job -Id $handler.Id -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -362,6 +422,10 @@ function Show-KeyResultsForm {
             $kr           = $todayKrs | Where-Object { $_.KeyResultID -eq $selectedKrId } | Select-Object -First 1
             if ($kr) {
                 Add-KeyResult -AppState $AppState -Category $kr.Category -Description $kr.Description -GlobalId $kr.GlobalID -Status 'Inactive' | Out-Null
+                if ($AppState.CurrentGlobalId -eq $kr.GlobalID) {
+                    $AppState.CurrentKrId     = ''
+                    $AppState.CurrentGlobalId = ''
+                }
                 & $loadKrs
                 & $loadPrevKrs
             }
@@ -395,7 +459,7 @@ function Show-KeyResultsForm {
 
     $form.Add_FormClosing({
         param($evtSender, $e)
-        if ($IsStartup) {
+        if ($IsStartup -and $e.CloseReason -ne [System.Windows.Forms.CloseReason]::WindowsShutDown) {
             $todayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $false
             if ($todayKrs.Count -eq 0) {
                 [System.Windows.Forms.MessageBox]::Show(
@@ -411,6 +475,7 @@ function Show-KeyResultsForm {
     })
 
     $form.ShowDialog() | Out-Null
+    $form.Dispose()
 }
 
 # ---------------------------------------------------------------------------
@@ -483,7 +548,9 @@ function Show-QuickAddKRForm {
     $form.AcceptButton = $btnAdd
 
     $form.ShowDialog() | Out-Null
-    return $form.Tag
+    $newKrId = $form.Tag
+    $form.Dispose()
+    return $newKrId
 }
 
 # ---------------------------------------------------------------------------
@@ -507,17 +574,18 @@ function Show-StartSessionForm {
 
     $form                 = New-Object System.Windows.Forms.Form
     $form.Text            = 'Start Your First Focus Session'
-    $form.Size            = New-Object System.Drawing.Size(380, 240)
+    $form.Size            = New-Object System.Drawing.Size(390, 240)
     $form.StartPosition   = 'CenterScreen'
     $form.TopMost         = $true
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox     = $false
     $form.MinimizeBox     = $false
+    $form.ControlBox      = $false
 
     $lbl          = New-Object System.Windows.Forms.Label
     $lbl.Text     = 'Select your starting Key Result and task:'
     $lbl.Location = New-Object System.Drawing.Point(10, 10)
-    $lbl.Size     = New-Object System.Drawing.Size(340, 35)
+    $lbl.Size     = New-Object System.Drawing.Size(350, 35)
     $form.Controls.Add($lbl)
 
     $lblKr          = New-Object System.Windows.Forms.Label
@@ -528,15 +596,39 @@ function Show-StartSessionForm {
 
     $cmbKr               = New-Object System.Windows.Forms.ComboBox
     $cmbKr.Location      = New-Object System.Drawing.Point(100, 58)
-    $cmbKr.Size          = New-Object System.Drawing.Size(250, 20)
+    $cmbKr.Size          = New-Object System.Drawing.Size(225, 20)
     $cmbKr.DropDownStyle = 'DropDownList'
-    $krs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $false
-    foreach ($kr in $krs) {
-        $cmbKr.Items.Add("[$($kr.KeyResultID)] $($kr.Description)") | Out-Null
+
+    $loadStartKrs = {
+        $cmbKr.Items.Clear()
+        $krs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $false
+        foreach ($kr in $krs) {
+            $cmbKr.Items.Add("[$($kr.KeyResultID)] $($kr.Description)") | Out-Null
+        }
+        $cmbKr.Items.Add('[None] Unplanned / Distraction') | Out-Null
+        $cmbKr.SelectedIndex = 0
     }
-    $cmbKr.Items.Add('[None] Unplanned / Distraction') | Out-Null
-    $cmbKr.SelectedIndex = 0
+    & $loadStartKrs
     $form.Controls.Add($cmbKr)
+
+    $btnAddKr          = New-Object System.Windows.Forms.Button
+    $btnAddKr.Text     = '+'
+    $btnAddKr.Location = New-Object System.Drawing.Point(332, 57)
+    $btnAddKr.Size     = New-Object System.Drawing.Size(28, 22)
+    $btnAddKr.Add_Click({
+        $newId = Show-QuickAddKRForm -AppState $AppState
+        if ($newId) {
+            & $loadStartKrs
+            $escaped = [regex]::Escape($newId)
+            for ($i = 0; $i -lt $cmbKr.Items.Count; $i++) {
+                if ($cmbKr.Items[$i] -match "\[$escaped\]") {
+                    $cmbKr.SelectedIndex = $i
+                    break
+                }
+            }
+        }
+    })
+    $form.Controls.Add($btnAddKr)
 
     $lblPlan          = New-Object System.Windows.Forms.Label
     $lblPlan.Text     = 'Plan:'
@@ -546,14 +638,13 @@ function Show-StartSessionForm {
 
     $txtPlan          = New-Object System.Windows.Forms.TextBox
     $txtPlan.Location = New-Object System.Drawing.Point(100, 93)
-    $txtPlan.Size     = New-Object System.Drawing.Size(250, 20)
+    $txtPlan.Size     = New-Object System.Drawing.Size(260, 20)
     $form.Controls.Add($txtPlan)
 
     $btn               = New-Object System.Windows.Forms.Button
     $btn.Text          = 'Start Focus'
-    $btn.Location      = New-Object System.Drawing.Point(130, 140)
+    $btn.Location      = New-Object System.Drawing.Point(135, 140)
     $btn.Size          = New-Object System.Drawing.Size(100, 30)
-    $btn.DialogResult  = [System.Windows.Forms.DialogResult]::OK
     $form.Controls.Add($btn)
     $form.AcceptButton = $btn
 
@@ -568,20 +659,25 @@ function Show-StartSessionForm {
         }
     })
 
+    $global:isValidSubmit = $false
+    $form.Add_FormClosing({
+        if ($global:isValidSubmit -ne $true -and $_.CloseReason -ne [System.Windows.Forms.CloseReason]::WindowsShutDown) {
+            $_.Cancel = $true
+        }
+    })
+    $btn.Add_Click({
+        $global:isValidSubmit = $true
+        $form.DialogResult    = [System.Windows.Forms.DialogResult]::OK
+    })
+
     $form.ShowDialog() | Out-Null
 
-    $selectedKrId   = ''
-    $selectedGlobalId = ''
-    if ($cmbKr.SelectedItem -and $cmbKr.SelectedItem.ToString() -ne '[None] Unplanned / Distraction') {
-        if ($cmbKr.SelectedItem.ToString() -match '\[(.*?)\]') {
-            $selectedKrId  = $Matches[1]
-            $todayKrs      = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
-            $matched       = $todayKrs | Where-Object { $_.KeyResultID -eq $selectedKrId }
-            if ($matched) { $selectedGlobalId = $matched.GlobalID }
-        }
-    }
+    $selText = if ($cmbKr.SelectedItem) { $cmbKr.SelectedItem.ToString() } else { '' }
+    $resolved = Resolve-SelectedKr -SelectedText $selText -AppState $AppState
+    $planned  = $txtPlan.Text
+    $form.Dispose()
 
-    return @{ KeyResultID = $selectedKrId; GlobalID = $selectedGlobalId; Planned = $txtPlan.Text }
+    return @{ KeyResultID = $resolved.KeyResultID; GlobalID = $resolved.GlobalID; Planned = $planned }
 }
 
 # ---------------------------------------------------------------------------
@@ -612,6 +708,7 @@ function Show-ResumedSessionForm {
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox     = $false
     $form.MinimizeBox     = $false
+    $form.ControlBox      = $false
 
     $lbl          = New-Object System.Windows.Forms.Label
     $lbl.Text     = 'Apoena was already running today. What happened since it closed?'
@@ -640,15 +737,39 @@ function Show-ResumedSessionForm {
 
     $cmbKr               = New-Object System.Windows.Forms.ComboBox
     $cmbKr.Location      = New-Object System.Drawing.Point(10, 125)
-    $cmbKr.Size          = New-Object System.Drawing.Size(340, 20)
+    $cmbKr.Size          = New-Object System.Drawing.Size(304, 20)
     $cmbKr.DropDownStyle = 'DropDownList'
-    $krs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $false
-    foreach ($kr in $krs) {
-        $cmbKr.Items.Add("[$($kr.KeyResultID)] $($kr.Description)") | Out-Null
+
+    $loadResumeKrs = {
+        $cmbKr.Items.Clear()
+        $krs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $false
+        foreach ($kr in $krs) {
+            $cmbKr.Items.Add("[$($kr.KeyResultID)] $($kr.Description)") | Out-Null
+        }
+        $cmbKr.Items.Add('[None] Unplanned / Distraction') | Out-Null
+        $cmbKr.SelectedIndex = 0
     }
-    $cmbKr.Items.Add('[None] Unplanned / Distraction') | Out-Null
-    $cmbKr.SelectedIndex = 0
+    & $loadResumeKrs
     $form.Controls.Add($cmbKr)
+
+    $btnAddKr          = New-Object System.Windows.Forms.Button
+    $btnAddKr.Text     = '+'
+    $btnAddKr.Location = New-Object System.Drawing.Point(320, 124)
+    $btnAddKr.Size     = New-Object System.Drawing.Size(30, 22)
+    $btnAddKr.Add_Click({
+        $newId = Show-QuickAddKRForm -AppState $AppState
+        if ($newId) {
+            & $loadResumeKrs
+            $escaped = [regex]::Escape($newId)
+            for ($i = 0; $i -lt $cmbKr.Items.Count; $i++) {
+                if ($cmbKr.Items[$i] -match "\[$escaped\]") {
+                    $cmbKr.SelectedIndex = $i
+                    break
+                }
+            }
+        }
+    })
+    $form.Controls.Add($btnAddKr)
 
     $lblPlan          = New-Object System.Windows.Forms.Label
     $lblPlan.Text     = 'What do you plan to do?'
@@ -665,7 +786,6 @@ function Show-ResumedSessionForm {
     $btn.Text          = 'Resume'
     $btn.Location      = New-Object System.Drawing.Point(130, 225)
     $btn.Size          = New-Object System.Drawing.Size(100, 30)
-    $btn.DialogResult  = [System.Windows.Forms.DialogResult]::OK
     $form.Controls.Add($btn)
     $form.AcceptButton = $btn
 
@@ -690,26 +810,32 @@ function Show-ResumedSessionForm {
         }
     })
 
+    $global:isValidSubmit = $false
+    $form.Add_FormClosing({
+        if ($global:isValidSubmit -ne $true -and $_.CloseReason -ne [System.Windows.Forms.CloseReason]::WindowsShutDown) {
+            $_.Cancel = $true
+        }
+    })
+    $btn.Add_Click({
+        $global:isValidSubmit = $true
+        $form.DialogResult    = [System.Windows.Forms.DialogResult]::OK
+    })
+
     $form.ShowDialog() | Out-Null
     $logDur = ([datetime]::Now - $formStart).TotalSeconds
 
-    $selectedKrId     = ''
-    $selectedGlobalId = ''
-    if ($cmbKr.SelectedItem -and $cmbKr.SelectedItem.ToString() -ne '[None] Unplanned / Distraction') {
-        if ($cmbKr.SelectedItem.ToString() -match '\[(.*?)\]') {
-            $selectedKrId = $Matches[1]
-            $todayKrs     = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
-            $matched      = $todayKrs | Where-Object { $_.KeyResultID -eq $selectedKrId }
-            if ($matched) { $selectedGlobalId = $matched.GlobalID }
-        }
-    }
+    $selText  = if ($cmbKr.SelectedItem) { $cmbKr.SelectedItem.ToString() } else { '' }
+    $resolved = Resolve-SelectedKr -SelectedText $selText -AppState $AppState
+    $ctxText  = $txtContext.Text
+    $planText = $txtPlan.Text
+    $form.Dispose()
 
     return @{
-        Context     = $txtContext.Text
+        Context     = $ctxText
         LogDuration = $logDur
-        KeyResultID = $selectedKrId
-        GlobalID    = $selectedGlobalId
-        Planned     = $txtPlan.Text
+        KeyResultID = $resolved.KeyResultID
+        GlobalID    = $resolved.GlobalID
+        Planned     = $planText
     }
 }
 
@@ -722,12 +848,14 @@ function Show-FocusSessionForm {
     .SYNOPSIS
         Shown when a focus session timer elapses. Collects what was accomplished,
         plans the next task, and lets the user choose a break type.
+        Automatically cancels with Action = 'IdleTimeout' if the user walked away
+        and crosses IdleThresholdSecs before interacting with the dialog.
     .PARAMETER AppState
-        Application state (reads CurrentKrId, LastPlannedTask, KRCategories).
+        Application state (reads CurrentKrId, CurrentGlobalId, LastPlannedTask, KRCategories).
     .OUTPUTS
         @{ Action; Accomplished; Planned; LogDuration; KeyResultID; GlobalID;
            IsDistraction; MarkDone; NextKeyResultID; NextGlobalID }
-        Action is one of: 'EyeRest', 'QuickBreak', 'Pause'
+        Action is one of: 'EyeRest', 'QuickBreak', 'Pause', 'IdleTimeout'
     #>
     param(
         [Parameter(Mandatory = $true)]
@@ -738,7 +866,7 @@ function Show-FocusSessionForm {
     $form                 = New-Object System.Windows.Forms.Form
     $focusTimeStr         = Get-FormattedDuration $AppState.FocusSessionSecs
     $form.Text            = "Focus Session Complete! ($focusTimeStr)"
-    $form.Size            = New-Object System.Drawing.Size(430, 385)
+    $form.Size            = New-Object System.Drawing.Size(430, 425)
     $form.StartPosition   = 'CenterScreen'
     $form.TopMost         = $true
     $form.FormBorderStyle = 'FixedDialog'
@@ -762,7 +890,8 @@ function Show-FocusSessionForm {
         $cmbKr.Items.Clear()
         $krs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $false
 
-        # Ensure the KR from the just-finished session is always in the list.
+        # Ensure the KR from the just-finished session is always in the list
+        # (even if marked Done mid-session or started before midnight).
         if ($AppState.CurrentKrId) {
             $exists = $false
             foreach ($kr in $krs) {
@@ -770,8 +899,24 @@ function Show-FocusSessionForm {
             }
             if (-not $exists) {
                 $matchedToday = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true |
-                    Where-Object { $_.KeyResultID -eq $AppState.CurrentKrId }
-                if ($matchedToday) { $krs += $matchedToday }
+                    Where-Object { $_.KeyResultID -eq $AppState.CurrentKrId } |
+                    Select-Object -First 1
+                if ($matchedToday) {
+                    $krs += $matchedToday
+                }
+                elseif ($AppState.CurrentGlobalId) {
+                    $map = Get-AllKeyResultsMap -AppState $AppState
+                    $krFromMap = $map[[int]$AppState.CurrentGlobalId]
+                    if ($krFromMap) {
+                        $krs += [PSCustomObject]@{
+                            KeyResultID = $AppState.CurrentKrId
+                            Category    = $krFromMap.Category
+                            Description = $krFromMap.Description
+                            Status      = $krFromMap.Status
+                            GlobalID    = [int]$AppState.CurrentGlobalId
+                        }
+                    }
+                }
             }
         }
 
@@ -781,12 +926,16 @@ function Show-FocusSessionForm {
         }
 
         if ($AppState.CurrentKrId) {
+            $escaped = [regex]::Escape($AppState.CurrentKrId)
             for ($i = 0; $i -lt $cmbKr.Items.Count; $i++) {
-                if ($cmbKr.Items[$i] -match "\[$($AppState.CurrentKrId)\]") {
+                if ($cmbKr.Items[$i] -match "\[$escaped\]") {
                     $cmbKr.SelectedIndex = $i
                     break
                 }
             }
+        }
+        if ($cmbKr.SelectedIndex -lt 0 -and $cmbKr.Items.Count -gt 0) {
+            $cmbKr.SelectedIndex = 0
         }
     }
     & $loadCmbKrs
@@ -797,11 +946,18 @@ function Show-FocusSessionForm {
     $btnAddKr.Location = New-Object System.Drawing.Point(370, 29)
     $btnAddKr.Size     = New-Object System.Drawing.Size(30, 22)
     $btnAddKr.Add_Click({
-        $newId = Show-QuickAddKRForm -AppState $AppState
+        if ($presenceTimer) { $presenceTimer.Stop() }
+        try {
+            $newId = Show-QuickAddKRForm -AppState $AppState
+        }
+        finally {
+            if ($presenceTimer) { $presenceTimer.Start() }
+        }
         if ($newId) {
             & $loadCmbKrs
+            $escaped = [regex]::Escape($newId)
             for ($i = 0; $i -lt $cmbKr.Items.Count; $i++) {
-                if ($cmbKr.Items[$i] -match "\[$newId\]") {
+                if ($cmbKr.Items[$i] -match "\[$escaped\]") {
                     $cmbKr.SelectedIndex = $i
                     break
                 }
@@ -824,27 +980,43 @@ function Show-FocusSessionForm {
     $chkMarkDone.Enabled  = $false
     $form.Controls.Add($chkMarkDone)
 
+    # 2b. Planned task reminder from the session that just finished
+    $lblPrevPlan          = New-Object System.Windows.Forms.Label
+    $lblPrevPlan.Text     = 'Planned for this session:'
+    $lblPrevPlan.Location = New-Object System.Drawing.Point(10, 82)
+    $lblPrevPlan.AutoSize = $true
+    $form.Controls.Add($lblPrevPlan)
+
+    $txtPrevPlan          = New-Object System.Windows.Forms.TextBox
+    $txtPrevPlan.Text     = if (-not [string]::IsNullOrWhiteSpace($AppState.LastPlannedTask)) { $AppState.LastPlannedTask } else { '(Unplanned)' }
+    $txtPrevPlan.Location = New-Object System.Drawing.Point(10, 100)
+    $txtPrevPlan.Size     = New-Object System.Drawing.Size(390, 20)
+    $txtPrevPlan.ReadOnly = $true
+    $txtPrevPlan.TabStop  = $false
+    $txtPrevPlan.Font     = New-Object System.Drawing.Font($form.Font, [System.Drawing.FontStyle]::Bold)
+    $form.Controls.Add($txtPrevPlan)
+
     # 3. What did you accomplish?
     $lblAcc          = New-Object System.Windows.Forms.Label
     $lblAcc.Text     = 'What did you accomplish?'
-    $lblAcc.Location = New-Object System.Drawing.Point(10, 85)
+    $lblAcc.Location = New-Object System.Drawing.Point(10, 128)
     $lblAcc.AutoSize = $true
     $form.Controls.Add($lblAcc)
 
     $txtAcc          = New-Object System.Windows.Forms.TextBox
-    $txtAcc.Location = New-Object System.Drawing.Point(10, 105)
+    $txtAcc.Location = New-Object System.Drawing.Point(10, 148)
     $txtAcc.Size     = New-Object System.Drawing.Size(390, 20)
     $form.Controls.Add($txtAcc)
 
     # 4. Plan: next Key Result
     $lblNextKr          = New-Object System.Windows.Forms.Label
     $lblNextKr.Text     = 'Plan to focus on next Key Result:'
-    $lblNextKr.Location = New-Object System.Drawing.Point(10, 135)
+    $lblNextKr.Location = New-Object System.Drawing.Point(10, 178)
     $lblNextKr.AutoSize = $true
     $form.Controls.Add($lblNextKr)
 
     $cmbNextKr               = New-Object System.Windows.Forms.ComboBox
-    $cmbNextKr.Location      = New-Object System.Drawing.Point(10, 155)
+    $cmbNextKr.Location      = New-Object System.Drawing.Point(10, 198)
     $cmbNextKr.Size          = New-Object System.Drawing.Size(390, 20)
     $cmbNextKr.DropDownStyle = 'DropDownList'
 
@@ -852,7 +1024,7 @@ function Show-FocusSessionForm {
         $cmbNextKr.Items.Clear()
         $excludeKrId = ''
         if ($chkMarkDone.Checked -and $cmbKr.SelectedIndex -ge 0) {
-            if ($cmbKr.SelectedItem.ToString() -match '\[(.*?)\]') { $excludeKrId = $Matches[1] }
+            if ($cmbKr.SelectedItem.ToString() -match '\[(KR-\d+)\]') { $excludeKrId = $Matches[1] }
         }
         $krs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $false
         foreach ($kr in $krs) {
@@ -863,9 +1035,10 @@ function Show-FocusSessionForm {
 
         # Default: keep current KR selected if still available
         if ($AppState.CurrentKrId -and $AppState.CurrentKrId -ne $excludeKrId) {
+            $escaped    = [regex]::Escape($AppState.CurrentKrId)
             $matchedIdx = -1
             for ($i = 0; $i -lt $cmbNextKr.Items.Count; $i++) {
-                if ($cmbNextKr.Items[$i] -match "\[$($AppState.CurrentKrId)\]") {
+                if ($cmbNextKr.Items[$i] -match "\[$escaped\]") {
                     $matchedIdx = $i; break
                 }
             }
@@ -879,41 +1052,44 @@ function Show-FocusSessionForm {
     # 5. What do you plan to do next?
     $lblPlan          = New-Object System.Windows.Forms.Label
     $lblPlan.Text     = 'What do you plan to do next?'
-    $lblPlan.Location = New-Object System.Drawing.Point(10, 185)
+    $lblPlan.Location = New-Object System.Drawing.Point(10, 228)
     $lblPlan.AutoSize = $true
     $form.Controls.Add($lblPlan)
 
     $txtPlan          = New-Object System.Windows.Forms.TextBox
     $txtPlan.Name     = 'txtPlan'
-    $txtPlan.Location = New-Object System.Drawing.Point(10, 205)
+    $txtPlan.Location = New-Object System.Drawing.Point(10, 248)
     $txtPlan.Size     = New-Object System.Drawing.Size(390, 20)
     $form.Controls.Add($txtPlan)
 
     # 6. Continue previous task checkbox
+    $hasPreviousTask  = (-not [string]::IsNullOrWhiteSpace($AppState.LastPlannedTask))
     $chkCont          = New-Object System.Windows.Forms.CheckBox
     $chkCont.Text     = 'Continue previous task'
-    $chkCont.Location = New-Object System.Drawing.Point(10, 235)
+    $chkCont.Location = New-Object System.Drawing.Point(10, 276)
     $chkCont.Size     = New-Object System.Drawing.Size(200, 20)
+    $chkCont.Enabled  = $hasPreviousTask
     $form.Controls.Add($chkCont)
 
     # Action buttons
+    $eyeLabelDur     = if ($AppState.BreakDurationSecs -lt 60) { "$($AppState.BreakDurationSecs)s" } else { "$([math]::Round($AppState.BreakDurationSecs / 60))m" }
     $btnEye          = New-Object System.Windows.Forms.Button
-    $btnEye.Text     = 'Eye Rest (20s)'
-    $btnEye.Location = New-Object System.Drawing.Point(20, 285)
+    $btnEye.Text     = "Eye Rest ($eyeLabelDur)"
+    $btnEye.Location = New-Object System.Drawing.Point(20, 320)
     $btnEye.Size     = New-Object System.Drawing.Size(120, 40)
     $btnEye.Enabled  = $false
     $form.Controls.Add($btnEye)
 
     $btnBreak          = New-Object System.Windows.Forms.Button
     $btnBreak.Text     = 'Quick Break'
-    $btnBreak.Location = New-Object System.Drawing.Point(145, 285)
+    $btnBreak.Location = New-Object System.Drawing.Point(145, 320)
     $btnBreak.Size     = New-Object System.Drawing.Size(120, 40)
     $btnBreak.Enabled  = $false
     $form.Controls.Add($btnBreak)
 
     $btnPause          = New-Object System.Windows.Forms.Button
     $btnPause.Text     = 'Pause / Away'
-    $btnPause.Location = New-Object System.Drawing.Point(270, 285)
+    $btnPause.Location = New-Object System.Drawing.Point(270, 320)
     $btnPause.Size     = New-Object System.Drawing.Size(120, 40)
     $btnPause.Enabled  = $false
     $form.Controls.Add($btnPause)
@@ -932,8 +1108,8 @@ function Show-FocusSessionForm {
             $chkMarkDone.Enabled = $true
         }
         else {
-            $chkMarkDone.Enabled  = $false
-            $chkMarkDone.Checked  = $false
+            $chkMarkDone.Enabled = $false
+            $chkMarkDone.Checked = $false
         }
     }
 
@@ -960,7 +1136,7 @@ function Show-FocusSessionForm {
 
     $chkMarkDone.Add_CheckedChanged({
         if ($this.Checked) { $chkCont.Checked = $false; $chkCont.Enabled = $false }
-        else               { $chkCont.Enabled = $true }
+        else               { $chkCont.Enabled = $hasPreviousTask }
 
         $prevSelectedText = if ($cmbNextKr.SelectedItem) { $cmbNextKr.SelectedItem.ToString() } else { '' }
         & $loadNextCmbKrs
@@ -1001,16 +1177,14 @@ function Show-FocusSessionForm {
     $chkCont.Add_CheckedChanged({
         $targetTxt = $this.Parent.Controls.Find('txtPlan', $false)[0]
         if ($this.Checked) {
+            $targetTxt.Tag     = $targetTxt.Text
             $targetTxt.Enabled = $false
-            $targetTxt.Text    = 'Continuing previous task'
+            $targetTxt.Text    = $AppState.LastPlannedTask
             if ($cmbKr.SelectedIndex -ge 0) {
-                $krIdToMatch = ''
-                if ($cmbKr.SelectedItem.ToString() -match '\[(.*?)\]') {
-                    $krIdToMatch = $Matches[1]
-                }
-                if ($krIdToMatch) {
+                if ($cmbKr.SelectedItem.ToString() -match '\[(KR-\d+)\]') {
+                    $escaped = [regex]::Escape($Matches[1])
                     for ($i = 0; $i -lt $cmbNextKr.Items.Count; $i++) {
-                        if ($cmbNextKr.Items[$i] -match "\[$krIdToMatch\]") {
+                        if ($cmbNextKr.Items[$i] -match "\[$escaped\]") {
                             $cmbNextKr.SelectedIndex = $i
                             break
                         }
@@ -1020,37 +1194,69 @@ function Show-FocusSessionForm {
         }
         else {
             $targetTxt.Enabled = $true
-            $targetTxt.Text    = ''
+            $targetTxt.Text    = if ($null -ne $targetTxt.Tag) { [string]$targetTxt.Tag } else { '' }
         }
         & $validateInputs
     })
 
-    # Block Alt+F4 / programmatic close until a valid button is clicked.
+    # If no KRs exist at all (e.g. removed mid-session or unplanned startup), auto-check Unplanned
+    if ($cmbKr.Items.Count -eq 0) {
+        $chkUnplanned.Checked = $true
+    }
+    & $validateInputs
+
+    # Block Alt+F4 / programmatic close until a valid button is clicked (except OS shutdown).
     $global:isValidSubmit = $false
     $form.Add_FormClosing({
-        if ($global:isValidSubmit -ne $true) { $_.Cancel = $true }
+        if ($global:isValidSubmit -ne $true -and $_.CloseReason -ne [System.Windows.Forms.CloseReason]::WindowsShutDown) {
+            $_.Cancel = $true
+        }
     })
 
     # Active presence detection — nudges user if they keep working in another window.
     $presenceTimer = New-PresenceEnforcementTimer -Form $form
 
+    # Idle timeout watcher — if user walked away during the session and crosses IdleThresholdSecs
+    # without having typed into the form, close automatically so the main loop logs Partial (Idle Detected).
+    $idleWatchTimer          = New-Object System.Windows.Forms.Timer
+    $idleWatchTimer.Interval = 1000
+    $idleWatchTimer.Add_Tick({
+        $hwIdle = Get-IdleSeconds
+        if ($hwIdle -lt 5) {
+            $AppState.LastActiveTime = [datetime]::Now.AddSeconds(-$hwIdle)
+            return
+        }
+        $effIdle = Get-EffectiveIdleSeconds -HardwareIdleSeconds $hwIdle -AppState $AppState
+        if ($effIdle -ge $AppState.IdleThresholdSecs -and [string]::IsNullOrWhiteSpace($txtAcc.Text)) {
+            $global:isValidSubmit = $true
+            $form.Tag             = 'IdleTimeout'
+            $form.Close()
+        }
+    })
+    $idleWatchTimer.Start()
+
     $form.Add_FormClosed({
+        $idleWatchTimer.Stop()
+        $idleWatchTimer.Dispose()
         $presenceTimer.Stop()
         $presenceTimer.Dispose()
     })
 
     $btnEye.Add_Click({
         $global:isValidSubmit = $true
+        $idleWatchTimer.Stop()
         $presenceTimer.Stop()
         $form.DialogResult = [System.Windows.Forms.DialogResult]::Yes
     })
     $btnBreak.Add_Click({
         $global:isValidSubmit = $true
+        $idleWatchTimer.Stop()
         $presenceTimer.Stop()
         $form.DialogResult = [System.Windows.Forms.DialogResult]::No
     })
     $btnPause.Add_Click({
         $global:isValidSubmit = $true
+        $idleWatchTimer.Stop()
         $presenceTimer.Stop()
         $form.DialogResult = [System.Windows.Forms.DialogResult]::Abort
     })
@@ -1058,43 +1264,40 @@ function Show-FocusSessionForm {
     $result = $form.ShowDialog()
     $logDur = ([datetime]::Now - $formStart).TotalSeconds
 
+    if ($form.Tag -eq 'IdleTimeout') {
+        $form.Dispose()
+        return @{ Action = 'IdleTimeout' }
+    }
+
     $action = 'QuickBreak'
-    if ($result -eq [System.Windows.Forms.DialogResult]::Yes)   { $action = 'EyeRest' }
+    if ($result -eq [System.Windows.Forms.DialogResult]::Yes)       { $action = 'EyeRest' }
     elseif ($result -eq [System.Windows.Forms.DialogResult]::Abort) { $action = 'Pause' }
 
-    $selectedKrId     = ''
-    $selectedGlobalId = ''
+    $resolvedKr = @{ KeyResultID = ''; GlobalID = '' }
     if (-not $chkUnplanned.Checked -and $cmbKr.SelectedItem) {
-        if ($cmbKr.SelectedItem.ToString() -match '\[(.*?)\]') {
-            $selectedKrId = $Matches[1]
-            $todayKrs     = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
-            $matched      = $todayKrs | Where-Object { $_.KeyResultID -eq $selectedKrId }
-            if ($matched) { $selectedGlobalId = $matched.GlobalID }
-        }
+        $resolvedKr = Resolve-SelectedKr -SelectedText $cmbKr.SelectedItem.ToString() -AppState $AppState
     }
 
-    $nextKrId     = ''
-    $nextGlobalId = ''
-    if ($cmbNextKr.SelectedItem -and $cmbNextKr.SelectedItem.ToString() -ne '[None] Unplanned / Distraction') {
-        if ($cmbNextKr.SelectedItem.ToString() -match '\[(.*?)\]') {
-            $nextKrId = $Matches[1]
-            $todayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
-            $matched  = $todayKrs | Where-Object { $_.KeyResultID -eq $nextKrId }
-            if ($matched) { $nextGlobalId = $matched.GlobalID }
-        }
-    }
+    $nextSelText    = if ($cmbNextKr.SelectedItem) { $cmbNextKr.SelectedItem.ToString() } else { '' }
+    $resolvedNextKr = Resolve-SelectedKr -SelectedText $nextSelText -AppState $AppState
+
+    $accText       = $txtAcc.Text
+    $planText      = $txtPlan.Text
+    $isDistraction = $chkUnplanned.Checked
+    $markDone      = $chkMarkDone.Checked
+    $form.Dispose()
 
     return @{
         Action          = $action
-        Accomplished    = $txtAcc.Text
-        Planned         = $txtPlan.Text
+        Accomplished    = $accText
+        Planned         = $planText
         LogDuration     = $logDur
-        KeyResultID     = $selectedKrId
-        GlobalID        = $selectedGlobalId
-        IsDistraction   = $chkUnplanned.Checked
-        MarkDone        = $chkMarkDone.Checked
-        NextKeyResultID = $nextKrId
-        NextGlobalID    = $nextGlobalId
+        KeyResultID     = $resolvedKr.KeyResultID
+        GlobalID        = $resolvedKr.GlobalID
+        IsDistraction   = $isDistraction
+        MarkDone        = $markDone
+        NextKeyResultID = $resolvedNextKr.KeyResultID
+        NextGlobalID    = $resolvedNextKr.GlobalID
     }
 }
 
@@ -1142,6 +1345,7 @@ function Show-ReturnForm {
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox     = $false
     $form.MinimizeBox     = $false
+    $form.ControlBox      = $false
 
     $lblPlanTitle          = New-Object System.Windows.Forms.Label
     $lblPlanTitle.Text     = 'Next planned task:'
@@ -1231,16 +1435,36 @@ function Show-ReturnForm {
     $btn.Text          = 'Log and Resume'
     $btn.Location      = New-Object System.Drawing.Point(80, $btnY)
     $btn.Size          = New-Object System.Drawing.Size(120, 30)
-    $btn.DialogResult  = [System.Windows.Forms.DialogResult]::OK
     $form.Controls.Add($btn)
     $form.AcceptButton = $btn
+
+    $global:isValidSubmit = $false
+    $form.Add_FormClosing({
+        if ($global:isValidSubmit -ne $true -and $_.CloseReason -ne [System.Windows.Forms.CloseReason]::WindowsShutDown) {
+            $_.Cancel = $true
+        }
+    })
+
+    $presenceTimer = New-PresenceEnforcementTimer -Form $form
+    $form.Add_FormClosed({
+        $presenceTimer.Stop()
+        $presenceTimer.Dispose()
+    })
+
+    $btn.Add_Click({
+        $global:isValidSubmit = $true
+        $presenceTimer.Stop()
+        $form.DialogResult    = [System.Windows.Forms.DialogResult]::OK
+    })
 
     $form.ShowDialog() | Out-Null
     $logDur        = ([datetime]::Now - $formStart).TotalSeconds
     $reason        = if ($IsQuickBreak) { $BreakType } else { $cmb.SelectedItem.ToString() }
+    $notesText     = $txtNotes.Text
     $continueBlock = ($null -ne $chkContinue -and $chkContinue.Checked)
+    $form.Dispose()
 
-    return @{ Reason = $reason; Notes = $txtNotes.Text; LogDuration = $logDur; ContinueBlock = $continueBlock }
+    return @{ Reason = $reason; Notes = $notesText; LogDuration = $logDur; ContinueBlock = $continueBlock }
 }
 
 # ---------------------------------------------------------------------------
@@ -1270,6 +1494,7 @@ function Show-QuickBreakForm {
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox     = $false
     $form.MinimizeBox     = $false
+    $form.ControlBox      = $false
 
     $cmb               = New-Object System.Windows.Forms.ComboBox
     $cmb.Items.AddRange($AppState.QuickBreakReasons)
@@ -1283,14 +1508,26 @@ function Show-QuickBreakForm {
     $btn.Text          = 'Go'
     $btn.Location      = New-Object System.Drawing.Point(65, 60)
     $btn.Size          = New-Object System.Drawing.Size(100, 30)
-    $btn.DialogResult  = [System.Windows.Forms.DialogResult]::OK
     $form.Controls.Add($btn)
     $form.AcceptButton = $btn
 
-    $form.ShowDialog() | Out-Null
-    $logDur = ([datetime]::Now - $formStart).TotalSeconds
+    $global:isValidSubmit = $false
+    $form.Add_FormClosing({
+        if ($global:isValidSubmit -ne $true -and $_.CloseReason -ne [System.Windows.Forms.CloseReason]::WindowsShutDown) {
+            $_.Cancel = $true
+        }
+    })
+    $btn.Add_Click({
+        $global:isValidSubmit = $true
+        $form.DialogResult    = [System.Windows.Forms.DialogResult]::OK
+    })
 
-    return @{ Type = $cmb.SelectedItem.ToString(); LogDuration = $logDur }
+    $form.ShowDialog() | Out-Null
+    $logDur  = ([datetime]::Now - $formStart).TotalSeconds
+    $selType = $cmb.SelectedItem.ToString()
+    $form.Dispose()
+
+    return @{ Type = $selType; LogDuration = $logDur }
 }
 
 # ---------------------------------------------------------------------------
@@ -1318,6 +1555,7 @@ function Show-IdleDetectedForm {
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox     = $false
     $form.MinimizeBox     = $false
+    $form.ControlBox      = $false
 
     $lbl          = New-Object System.Windows.Forms.Label
     $lbl.Location = New-Object System.Drawing.Point(15, 18)
@@ -1365,10 +1603,12 @@ function Show-IdleDetectedForm {
 function Invoke-EndOfDay {
     <#
     .SYNOPSIS
-        When the user selects "End of Day" as their away reason, shows a
-        goodbye message and exits the process.
+        When the user selects "End of Day" as their away reason, logs a clean
+        System / Exit entry, shows a goodbye message, and exits the process.
     .PARAMETER Reason
         The reason string returned by Show-ReturnForm.
+    .PARAMETER AppState
+        Optional application state hashtable (used to write System / Exit).
     .PARAMETER TrayIcon
         The NotifyIcon to dispose before exiting.
     #>
@@ -1376,10 +1616,19 @@ function Invoke-EndOfDay {
         [Parameter(Mandatory = $true)]
         [string]$Reason,
 
+        [hashtable]$AppState = $null,
+
         $TrayIcon = $null
     )
 
     if ($Reason -eq 'End of Day') {
+        if ($AppState) {
+            Write-SessionLog -AppState $AppState `
+                -EventCategory 'System' -EventDetail 'Exit' `
+                -DurationSecs 0 -Notes 'End of Day' -LogDurationSecs 0 `
+                -Context (Get-ScheduleContext)
+        }
+
         [System.Windows.Forms.MessageBox]::Show(
             'Great work today! Goodbye, get some rest, and see you soon.',
             'Shift Complete',
