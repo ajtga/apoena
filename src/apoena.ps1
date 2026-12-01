@@ -151,13 +151,7 @@ while ($true) {
             -LogDurationSecs 0 -Context (Get-ScheduleContext) `
             -KeyResultId $AppState.CurrentKrId -GlobalId $AppState.CurrentGlobalId
 
-        $idleThreshStr = Get-FormattedDuration $AppState.IdleThresholdSecs
-        [System.Windows.Forms.MessageBox]::Show(
-            "You've been idle for over $idleThreshStr. Monitoring paused until you click OK.",
-            'Idle Detected',
-            [System.Windows.Forms.MessageBoxButtons]::OK,
-            [System.Windows.Forms.MessageBoxIcon]::Warning
-        ) | Out-Null
+        Show-IdleDetectedForm -AwayStart $awayStart
 
         $actualAwaySecs = ([datetime]::Now - $awayStart).TotalSeconds
         $rtn            = Show-ReturnForm -AppState $AppState -IdleMinutes ($actualAwaySecs / 60) -IsQuickBreak $false

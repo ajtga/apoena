@@ -1149,6 +1149,67 @@ function Show-QuickBreakForm {
 }
 
 # ---------------------------------------------------------------------------
+# Idle detected form (live-updating AFK duration)
+# ---------------------------------------------------------------------------
+
+function Show-IdleDetectedForm {
+    <#
+    .SYNOPSIS
+        Shown when the idle threshold is reached. Displays a live-updating
+        elapsed AFK duration until the user clicks OK to resume.
+    .PARAMETER AwayStart
+        Timestamp when the user's idle/away period started.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [datetime]$AwayStart
+    )
+
+    $form                 = New-Object System.Windows.Forms.Form
+    $form.Text            = 'Idle Detected'
+    $form.Size            = New-Object System.Drawing.Size(340, 160)
+    $form.StartPosition   = 'CenterScreen'
+    $form.TopMost         = $true
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox     = $false
+    $form.MinimizeBox     = $false
+
+    $lbl          = New-Object System.Windows.Forms.Label
+    $lbl.Location = New-Object System.Drawing.Point(15, 18)
+    $lbl.Size     = New-Object System.Drawing.Size(295, 50)
+    $form.Controls.Add($lbl)
+
+    $btn               = New-Object System.Windows.Forms.Button
+    $btn.Text          = 'OK'
+    $btn.Location      = New-Object System.Drawing.Point(115, 80)
+    $btn.Size          = New-Object System.Drawing.Size(95, 30)
+    $btn.DialogResult  = [System.Windows.Forms.DialogResult]::OK
+    $form.Controls.Add($btn)
+    $form.AcceptButton = $btn
+
+    $sinceStr    = $AwayStart.ToString('HH:mm')
+    $updateLabel = {
+        $elapsedSecs = [math]::Max(0, ([datetime]::Now - $AwayStart).TotalSeconds)
+        $durStr      = Get-FormattedDuration $elapsedSecs
+        $lbl.Text    = "Idle since $sinceStr ($durStr).`n`nMonitoring paused until you click OK."
+    }
+    & $updateLabel
+
+    $timer          = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 1000
+    $timer.Add_Tick({ & $updateLabel })
+    $timer.Start()
+
+    $form.Add_FormClosed({
+        $timer.Stop()
+        $timer.Dispose()
+    })
+
+    $form.ShowDialog() | Out-Null
+    $form.Dispose()
+}
+
+# ---------------------------------------------------------------------------
 # End of day helper (side-effect: exits the process when reason = "End of Day")
 # ---------------------------------------------------------------------------
 
@@ -1192,6 +1253,7 @@ Export-ModuleMember -Function `
     Show-StartSessionForm, `
     Show-ResumedSessionForm, `
     Show-FocusSessionForm, `
+    Show-IdleDetectedForm, `
     Show-ReturnForm, `
     Show-QuickBreakForm, `
     Invoke-EndOfDay
