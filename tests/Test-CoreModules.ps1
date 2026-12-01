@@ -72,13 +72,23 @@ try {
     $overrideState = New-AppState -Config @{
         FocusSessionMinutes        = 0.5
         BreakDurationSeconds       = 10
+        QuickBreakMinMinutes       = 0
+        PauseMinMinutes            = 0
         IdleThresholdMinutes       = 5
-        IdleResumeThresholdMinutes = 12
+        IdleResumeThresholdMinutes = 0
     } -ScriptDir $tempDir
     Assert-Equal $overrideState.FocusSessionSecs        30  'Override FocusSessionMinutes=0.5 -> 30s'
     Assert-Equal $overrideState.BreakDurationSecs       10  'Override BreakDurationSeconds=10 -> 10s'
+    Assert-Equal $overrideState.QuickBreakMinSecs       0   'Override QuickBreakMinMinutes=0 -> 0s (not 300s fallback)'
+    Assert-Equal $overrideState.PauseMinSecs            0   'Override PauseMinMinutes=0 -> 0s (not 300s fallback)'
     Assert-Equal $overrideState.IdleThresholdSecs       300 'Override IdleThresholdMinutes=5 -> 300s'
-    Assert-Equal $overrideState.IdleResumeThresholdSecs 720 'Override IdleResumeThresholdMinutes=12 -> 720s'
+    Assert-Equal $overrideState.IdleResumeThresholdSecs 0   'Override IdleResumeThresholdMinutes=0 -> 0s'
+    Assert-Equal $overrideState.IsModalOpen             $false 'Default IsModalOpen is false'
+    Assert-Equal $overrideState.HasLoggedStart          $false 'Default HasLoggedStart is false'
+
+    $exampleConfig = Import-PowerShellDataFile (Join-Path $repoRoot 'src\config.example.psd1')
+    Assert-Equal $exampleConfig.QuickBreakMinMinutes 5 'config.example.psd1 documents QuickBreakMinMinutes'
+    Assert-Equal $exampleConfig.PauseMinMinutes      5 'config.example.psd1 documents PauseMinMinutes'
 
     # -----------------------------------------------------------------------
     # 2. ScheduleRules.psm1
@@ -86,6 +96,12 @@ try {
     $validContexts = @('Core Hours', 'Lunch Time', 'Overtime', 'Early Arrival', 'Weekend')
     $ctx = Get-ScheduleContext
     Assert-True ($validContexts -contains $ctx) "Get-ScheduleContext returns valid label ('$ctx')"
+    Assert-Equal (Get-ScheduleContext -Now ([datetime]::new(2026, 12, 1, 7, 30, 0)))  'Early Arrival' 'Tue 07:30 is Early Arrival'
+    Assert-Equal (Get-ScheduleContext -Now ([datetime]::new(2026, 12, 1, 10, 0, 0)))  'Core Hours'    'Tue 10:00 is Core Hours'
+    Assert-Equal (Get-ScheduleContext -Now ([datetime]::new(2026, 12, 1, 12, 30, 0))) 'Lunch Time'    'Tue 12:30 is Lunch Time'
+    Assert-Equal (Get-ScheduleContext -Now ([datetime]::new(2026, 12, 1, 18, 5, 0)))  'Overtime'      'Tue 18:05 is Overtime'
+    Assert-Equal (Get-ScheduleContext -Now ([datetime]::new(2026, 12, 4, 17, 5, 0)))  'Overtime'      'Fri 17:05 is Overtime'
+    Assert-Equal (Get-ScheduleContext -Now ([datetime]::new(2026, 12, 5, 11, 0, 0)))  'Weekend'       'Sat 11:00 is Weekend'
 
     Assert-Equal (Get-FormattedDuration 1)    '1 second'   'Get-FormattedDuration singular second'
     Assert-Equal (Get-FormattedDuration 20)   '20 seconds' 'Get-FormattedDuration plural seconds'
@@ -218,6 +234,73 @@ try {
     Assert-Equal $mapAfterPrevDone[99].Date   $yesterdayStr 'Prior-day KR preserves yesterday Date'
     $todayAfterPrevDone = Get-TodayKeyResults -AppState $defaultState -IncludeCompleted $true
     Assert-Equal ($todayAfterPrevDone | Where-Object { $_.GlobalID -eq 99 }).Count 0 'Prior-day KR closed during planning does not pollute today list'
+
+    # -----------------------------------------------------------------------
+    # 6. Persistence.psm1 — Edge cases (commas in EventDetail, multiline notes, End of Day)
+    # -----------------------------------------------------------------------
+    $edgeDir = Join-Path $tempDir 'edge'
+    New-Item -ItemType Directory -Path $edgeDir -Force | Out-Null
+    $edgeState = New-AppState -Config @{} -ScriptDir $edgeDir
+
+    # Header-only log file should return $false without crashing
+    Assert-Equal (Initialize-LogFiles -AppState $edgeState) $false 'First Initialize-LogFiles returns false'
+    Assert-Equal (Initialize-LogFiles -AppState $edgeState) $false 'Header-only log file returns false on re-init'
+
+    Write-SessionLog -AppState $edgeState -EventCategory 'System' -EventDetail 'Started' -Planned "Line 1`r`nLine 2" -Context 'Core Hours'
+    Assert-Equal $edgeState.HasLoggedStart $true 'HasLoggedStart set to true on System/Started'
+
+    # EventDetail with comma + multiline Notes + Away/End of Day clean exit
+    Write-SessionLog -AppState $edgeState -EventCategory 'Away' -EventDetail 'Doctor, Dentist' -Notes "First line`nSecond line" -Context 'Core Hours'
+    $commaRestart = New-AppState -Config @{} -ScriptDir $edgeDir
+    $isSameAfterComma = Initialize-LogFiles -AppState $commaRestart
+    Assert-Equal $isSameAfterComma          $true 'Same-day detected when EventDetail contains comma'
+    Assert-Equal $commaRestart.SessionIndex 3     'SessionIndex restored + Unexpected Exit appended cleanly when EventDetail had comma'
+
+    # Away / End of Day treated as clean exit (no Unexpected Exit appended)
+    Write-SessionLog -AppState $commaRestart -EventCategory 'Away' -EventDetail 'End of Day' -Notes 'Done for today' -Context 'Overtime'
+    $eodRestart = New-AppState -Config @{} -ScriptDir $edgeDir
+    Initialize-LogFiles -AppState $eodRestart | Out-Null
+    Assert-Equal $eodRestart.SessionIndex 4 'Away/End of Day does not append Unexpected Exit'
+
+    # -----------------------------------------------------------------------
+    # 7. AST Syntax Check & Forms.psm1 KR Resolver ([Done] prefix & cross-midnight)
+    # -----------------------------------------------------------------------
+    $sourceFiles = @(
+        (Join-Path $repoRoot 'src\apoena.ps1'),
+        (Join-Path $modulesDir 'Win32.psm1'),
+        (Join-Path $modulesDir 'Config.psm1'),
+        (Join-Path $modulesDir 'ScheduleRules.psm1'),
+        (Join-Path $modulesDir 'Persistence.psm1'),
+        (Join-Path $modulesDir 'Forms.psm1'),
+        (Join-Path $modulesDir 'Tray.psm1')
+    )
+    foreach ($file in $sourceFiles) {
+        $tokens = $null
+        $errors = $null
+        [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors) | Out-Null
+        Assert-Equal $errors.Count 0 "Zero PowerShell 5.1 parse errors in $(Split-Path -Leaf $file)"
+    }
+
+    Import-Module (Join-Path $modulesDir 'Win32.psm1') -Force
+    Import-Module (Join-Path $modulesDir 'Forms.psm1') -Force
+    Import-Module (Join-Path $modulesDir 'Tray.psm1')  -Force
+    Import-Win32Types
+
+    $formsMod = Get-Module Forms
+    $resDone  = & $formsMod { param($s) Resolve-SelectedKr -SelectedText '[Done] [KR-1] Write smoke tests' -AppState $s } $defaultState
+    Assert-Equal $resDone.KeyResultID 'KR-1' 'Resolve-SelectedKr extracts KR-1 even with [Done] prefix'
+    Assert-Equal $resDone.GlobalID    1      'Resolve-SelectedKr resolves GlobalID 1 for [Done] [KR-1]'
+
+    $resNone = & $formsMod { param($s) Resolve-SelectedKr -SelectedText '[None] Unplanned / Distraction' -AppState $s } $defaultState
+    Assert-Equal $resNone.KeyResultID '' 'Resolve-SelectedKr returns empty ID for Unplanned'
+    Assert-Equal $resNone.GlobalID    '' 'Resolve-SelectedKr returns empty GlobalID for Unplanned'
+
+    # Cross-midnight fallback when active session KR belongs to yesterday
+    $defaultState.CurrentKrId     = 'KR-7'
+    $defaultState.CurrentGlobalId = 99
+    $resMidnight = & $formsMod { param($s) Resolve-SelectedKr -SelectedText '[KR-7] Yesterday task' -AppState $s } $defaultState
+    Assert-Equal $resMidnight.KeyResultID 'KR-7' 'Resolve-SelectedKr preserves cross-midnight KR-7'
+    Assert-Equal $resMidnight.GlobalID    99     'Resolve-SelectedKr preserves cross-midnight GlobalID 99'
 }
 finally {
     [System.Threading.Thread]::CurrentThread.CurrentCulture = $originalCulture
