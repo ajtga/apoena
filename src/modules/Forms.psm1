@@ -5,7 +5,7 @@
 #                 consume the returned data and call Write-SessionLog themselves.
 # Dependencies  : Win32.psm1 (types must be loaded before this module is used),
 #                 Persistence.psm1 (Get-TodayKeyResults, Get-AllKeyResultsMap, Add-KeyResult),
-#                 ScheduleRules.psm1 (Get-FormattedDuration).
+#                 ScheduleRules.psm1 (Get-FormattedDuration, Test-ShouldContinueFocusBlock).
 #
 # NOTE — $global: usage:
 #   $global:isValidSubmit   — used inside Form.Add_FormClosing handlers.
@@ -1116,22 +1116,26 @@ function Show-ReturnForm {
         $true to skip the category dropdown and only ask for optional notes.
     .PARAMETER BreakType
         Optional Quick Break category chosen beforehand (for display).
+    .PARAMETER RemainingMinutes
+        Minutes left in the interrupted focus block (displays resume choice when >= 1 min).
     .OUTPUTS
-        @{ Reason; Notes; LogDuration }
+        @{ Reason; Notes; LogDuration; ContinueBlock }
     #>
     param(
         [Parameter(Mandatory = $true)]
         [hashtable]$AppState,
 
-        [double]$IdleMinutes  = 0,
-        [bool]  $IsQuickBreak = $false,
-        [string]$BreakType    = ''
+        [double]$IdleMinutes      = 0,
+        [bool]  $IsQuickBreak     = $false,
+        [string]$BreakType        = '',
+        [double]$RemainingMinutes = 0
     )
 
+    $showContinueOption   = (-not $IsQuickBreak -and ($RemainingMinutes * 60) -ge 60)
     $formStart            = [datetime]::Now
     $form                 = New-Object System.Windows.Forms.Form
     $form.Text            = if ($IsQuickBreak) { 'Quick Break Over' } else { 'Away Period Logged' }
-    $formHeight           = if ($IsQuickBreak) { 235 } else { 275 }
+    $formHeight           = if ($IsQuickBreak) { 235 } elseif ($showContinueOption) { 335 } else { 275 }
     $form.Size            = New-Object System.Drawing.Size(300, $formHeight)
     $form.StartPosition   = 'CenterScreen'
     $form.TopMost         = $true
@@ -1178,7 +1182,7 @@ function Show-ReturnForm {
 
     $notesLabelY       = if ($IsQuickBreak) { 92 } else { 117 }
     $notesBoxY         = if ($IsQuickBreak) { 112 } else { 137 }
-    $btnY              = if ($IsQuickBreak) { 147 } else { 177 }
+    $btnY              = if ($IsQuickBreak) { 147 } elseif ($showContinueOption) { 235 } else { 177 }
 
     $lblNotes          = New-Object System.Windows.Forms.Label
     $lblNotes.Text     = if ($IsQuickBreak) { 'Notes (optional):' } else { 'Notes:' }
@@ -1191,6 +1195,38 @@ function Show-ReturnForm {
     $txtNotes.Size     = New-Object System.Drawing.Size(260, 20)
     $form.Controls.Add($txtNotes)
 
+    $chkContinue = $null
+    if ($showContinueOption) {
+        $remRounded           = [math]::Round($RemainingMinutes)
+        $chkContinue          = New-Object System.Windows.Forms.CheckBox
+        $chkContinue.Text     = "Continue focus block ($remRounded min left)"
+        $chkContinue.Location = New-Object System.Drawing.Point(10, 168)
+        $chkContinue.Size     = New-Object System.Drawing.Size(265, 22)
+        $chkContinue.Tag      = $false
+        $chkContinue.Add_Click({ $this.Tag = $true })
+        $form.Controls.Add($chkContinue)
+
+        $lblContinueHint           = New-Object System.Windows.Forms.Label
+        $lblContinueHint.Text      = 'Uncheck if you rested and want a fresh block.'
+        $lblContinueHint.Location  = New-Object System.Drawing.Point(28, 192)
+        $lblContinueHint.Size      = New-Object System.Drawing.Size(245, 30)
+        $lblContinueHint.ForeColor = [System.Drawing.Color]::DimGray
+        $form.Controls.Add($lblContinueHint)
+
+        $applyDefaultContinue = {
+            if ($chkContinue.Tag -ne $true) {
+                $selReason = if ($cmb.SelectedItem) { $cmb.SelectedItem.ToString() } else { '' }
+                $chkContinue.Checked = Test-ShouldContinueFocusBlock `
+                    -AwaySeconds ($IdleMinutes * 60) `
+                    -Reason $selReason `
+                    -RemainingSeconds ($RemainingMinutes * 60) `
+                    -AppState $AppState
+            }
+        }
+        & $applyDefaultContinue
+        $cmb.Add_SelectedIndexChanged({ & $applyDefaultContinue })
+    }
+
     $btn               = New-Object System.Windows.Forms.Button
     $btn.Text          = 'Log and Resume'
     $btn.Location      = New-Object System.Drawing.Point(80, $btnY)
@@ -1200,10 +1236,11 @@ function Show-ReturnForm {
     $form.AcceptButton = $btn
 
     $form.ShowDialog() | Out-Null
-    $logDur = ([datetime]::Now - $formStart).TotalSeconds
-    $reason = if ($IsQuickBreak) { $BreakType } else { $cmb.SelectedItem.ToString() }
+    $logDur        = ([datetime]::Now - $formStart).TotalSeconds
+    $reason        = if ($IsQuickBreak) { $BreakType } else { $cmb.SelectedItem.ToString() }
+    $continueBlock = ($null -ne $chkContinue -and $chkContinue.Checked)
 
-    return @{ Reason = $reason; Notes = $txtNotes.Text; LogDuration = $logDur }
+    return @{ Reason = $reason; Notes = $txtNotes.Text; LogDuration = $logDur; ContinueBlock = $continueBlock }
 }
 
 # ---------------------------------------------------------------------------

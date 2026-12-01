@@ -12,6 +12,9 @@
     # Idle time before auto-pause in minutes (default: 15)
     IdleThresholdMinutes = 15
 
+    # Max away duration in minutes to default to continuing the interrupted block (default: 10)
+    IdleResumeThresholdMinutes = 10
+
     # Categories for "Away" (when paused or returning from idle)
     AwayReasons          = @("Meeting", "Lunch", "Call", "Offline Work", "Coffee", "Rest", "Distraction", "End of Day", "Other")
 

@@ -121,25 +121,28 @@ while ($true) {
 
     # 1. Manual tray interruption (Pause / Log Break menu item)
     if ($AppState.ManualInterrupt) {
-        $workedSecs = ([datetime]::Now - $AppState.FocusSessionStart).TotalSeconds
+        $pauseStart       = [datetime]::Now
+        $workedSecs       = ($pauseStart - $AppState.FocusSessionStart).TotalSeconds
+        $blockElapsedSecs = [math]::Max(0, ($pauseStart - $AppState.LastBreak).TotalSeconds)
+        $remMins          = [math]::Max(0, ($AppState.FocusSessionSecs - $blockElapsedSecs) / 60)
+
         Write-SessionLog -AppState $AppState `
             -EventCategory 'Focus Session' -EventDetail 'Partial (Manual Pause)' `
             -DurationSecs $workedSecs -Accomplished 'Interrupted' -Planned 'Manual Pause' `
             -LogDurationSecs 0 -Context (Get-ScheduleContext) `
             -KeyResultId $AppState.CurrentKrId -GlobalId $AppState.CurrentGlobalId
 
-        $pauseStart = [datetime]::Now
         Invoke-EnforcedBreak -DurationSecs $AppState.PauseMinSecs -Context 'Pause' -WaitForReturn
 
         $awaySecs = ([datetime]::Now - $pauseStart).TotalSeconds
-        $rtn      = Show-ReturnForm -AppState $AppState -IdleMinutes ($awaySecs / 60) -IsQuickBreak $false
+        $rtn      = Show-ReturnForm -AppState $AppState -IdleMinutes ($awaySecs / 60) -IsQuickBreak $false -RemainingMinutes $remMins
         Write-SessionLog -AppState $AppState `
             -EventCategory 'Away' -EventDetail $rtn.Reason `
             -DurationSecs $awaySecs -LogDurationSecs $rtn.LogDuration `
             -Context (Get-ScheduleContext)
         Invoke-EndOfDay -Reason $rtn.Reason -TrayIcon $trayIcon
 
-        $AppState.LastBreak         = [datetime]::Now
+        $AppState.LastBreak         = if ($rtn.ContinueBlock) { [datetime]::Now.AddSeconds(-$blockElapsedSecs) } else { [datetime]::Now }
         $AppState.FocusSessionStart = [datetime]::Now
         $AppState.LastActiveTime    = [datetime]::Now
         $AppState.ManualInterrupt   = $false
@@ -149,8 +152,10 @@ while ($true) {
     $hwIdleSecs = Get-IdleSeconds
     $idleSecs   = Get-EffectiveIdleSeconds -HardwareIdleSeconds $hwIdleSecs -AppState $AppState
     if (Test-IdleThresholdReached -IdleSeconds $idleSecs -AppState $AppState) {
-        $awayStart  = [datetime]::Now.AddSeconds(-$idleSecs)
-        $workedSecs = [math]::Max(0, ($awayStart - $AppState.FocusSessionStart).TotalSeconds)
+        $awayStart        = [datetime]::Now.AddSeconds(-$idleSecs)
+        $workedSecs       = [math]::Max(0, ($awayStart - $AppState.FocusSessionStart).TotalSeconds)
+        $blockElapsedSecs = [math]::Max(0, ($awayStart - $AppState.LastBreak).TotalSeconds)
+        $remMins          = [math]::Max(0, ($AppState.FocusSessionSecs - $blockElapsedSecs) / 60)
 
         Write-SessionLog -AppState $AppState `
             -EventCategory 'Focus Session' -EventDetail 'Partial (Idle Detected)' `
@@ -161,14 +166,14 @@ while ($true) {
         Show-IdleDetectedForm -AwayStart $awayStart
 
         $actualAwaySecs = ([datetime]::Now - $awayStart).TotalSeconds
-        $rtn            = Show-ReturnForm -AppState $AppState -IdleMinutes ($actualAwaySecs / 60) -IsQuickBreak $false
+        $rtn            = Show-ReturnForm -AppState $AppState -IdleMinutes ($actualAwaySecs / 60) -IsQuickBreak $false -RemainingMinutes $remMins
         Write-SessionLog -AppState $AppState `
             -EventCategory 'Away' -EventDetail $rtn.Reason `
             -DurationSecs $actualAwaySecs -LogDurationSecs $rtn.LogDuration `
             -Context (Get-ScheduleContext)
         Invoke-EndOfDay -Reason $rtn.Reason -TrayIcon $trayIcon
 
-        $AppState.LastBreak         = [datetime]::Now
+        $AppState.LastBreak         = if ($rtn.ContinueBlock) { [datetime]::Now.AddSeconds(-$blockElapsedSecs) } else { [datetime]::Now }
         $AppState.FocusSessionStart = [datetime]::Now
         $AppState.LastActiveTime    = [datetime]::Now
     }

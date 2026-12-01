@@ -119,4 +119,42 @@ function Test-IdleThresholdReached {
     return ($IdleSeconds -ge $AppState.IdleThresholdSecs)
 }
 
-Export-ModuleMember -Function Get-ScheduleContext, Get-FormattedDuration, Test-FocusSessionDue, Get-EffectiveIdleSeconds, Test-IdleThresholdReached
+function Test-ShouldContinueFocusBlock {
+    <#
+    .SYNOPSIS
+        Determines the smart default for whether an interrupted focus block
+        should resume its remaining time rather than reset to a full block.
+    .PARAMETER AwaySeconds
+        Duration of the away/idle period in seconds.
+    .PARAMETER Reason
+        Selected away reason string (e.g. "Offline Work", "Rest", "Lunch").
+    .PARAMETER RemainingSeconds
+        Seconds remaining in the focus block when the interruption began.
+    .PARAMETER AppState
+        The application state hashtable (reads IdleResumeThresholdSecs).
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [double]$AwaySeconds,
+
+        [string]$Reason = '',
+
+        [Parameter(Mandatory = $true)]
+        [double]$RemainingSeconds,
+
+        [Parameter(Mandatory = $true)]
+        [hashtable]$AppState
+    )
+
+    if ($RemainingSeconds -lt 60) { return $false }
+
+    $restReasons = @('Rest', 'Lunch', 'Coffee', 'End of Day')
+    if ($restReasons -contains $Reason) { return $false }
+
+    $workReasons = @('Offline Work', 'Meeting', 'Call')
+    if ($workReasons -contains $Reason) { return $true }
+
+    return ($AwaySeconds -le $AppState.IdleResumeThresholdSecs)
+}
+
+Export-ModuleMember -Function Get-ScheduleContext, Get-FormattedDuration, Test-FocusSessionDue, Get-EffectiveIdleSeconds, Test-IdleThresholdReached, Test-ShouldContinueFocusBlock

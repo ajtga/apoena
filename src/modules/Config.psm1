@@ -50,7 +50,8 @@ function New-AppState {
     $breakDurationSecs = if ($Config.BreakDurationSeconds) { [int]$Config.BreakDurationSeconds       } else {   20 }
     $quickBreakMinSecs = if ($Config.QuickBreakMinMinutes) { [int]($Config.QuickBreakMinMinutes * 60) } else {  300 }
     $pauseMinSecs      = if ($Config.PauseMinMinutes)      { [int]($Config.PauseMinMinutes      * 60) } else {  300 }
-    $idleThresholdSecs = if ($Config.IdleThresholdMinutes) { [int]($Config.IdleThresholdMinutes * 60) } else {  900 }
+    $idleThresholdSecs       = if ($Config.IdleThresholdMinutes)                 { [int]($Config.IdleThresholdMinutes       * 60) } else {  900 }
+    $idleResumeThresholdSecs = if ($null -ne $Config.IdleResumeThresholdMinutes)  { [int]($Config.IdleResumeThresholdMinutes * 60) } else {  600 }
 
     $awayReasons = if ($Config.AwayReasons) {
         $Config.AwayReasons
@@ -80,7 +81,8 @@ function New-AppState {
         BreakDurationSecs  = $breakDurationSecs
         QuickBreakMinSecs  = $quickBreakMinSecs
         PauseMinSecs       = $pauseMinSecs
-        IdleThresholdSecs  = $idleThresholdSecs
+        IdleThresholdSecs       = $idleThresholdSecs
+        IdleResumeThresholdSecs = $idleResumeThresholdSecs
         AwayReasons        = $awayReasons
         QuickBreakReasons  = $quickBreakReasons
         KRCategories       = $krCategories

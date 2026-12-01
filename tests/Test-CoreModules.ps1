@@ -63,19 +63,22 @@ try {
     $defaultState = New-AppState -Config @{} -ScriptDir $tempDir
     Assert-Equal $defaultState.FocusSessionSecs  1200 'Default FocusSessionSecs is 1200'
     Assert-Equal $defaultState.BreakDurationSecs 20   'Default BreakDurationSecs is 20'
-    Assert-Equal $defaultState.IdleThresholdSecs 900  'Default IdleThresholdSecs is 900'
+    Assert-Equal $defaultState.IdleThresholdSecs       900  'Default IdleThresholdSecs is 900'
+    Assert-Equal $defaultState.IdleResumeThresholdSecs 600  'Default IdleResumeThresholdSecs is 600'
     Assert-True  ($defaultState.LastActiveTime -is [datetime]) 'Default LastActiveTime is a datetime'
     Assert-Equal $defaultState.LogFile    (Join-Path $tempDir 'apoena-log.csv')     'LogFile targets tempDir'
     Assert-Equal $defaultState.KrsLogFile (Join-Path $tempDir 'apoena-krs-log.csv') 'KrsLogFile targets tempDir'
 
     $overrideState = New-AppState -Config @{
-        FocusSessionMinutes  = 0.5
-        BreakDurationSeconds = 10
-        IdleThresholdMinutes = 5
+        FocusSessionMinutes        = 0.5
+        BreakDurationSeconds       = 10
+        IdleThresholdMinutes       = 5
+        IdleResumeThresholdMinutes = 12
     } -ScriptDir $tempDir
-    Assert-Equal $overrideState.FocusSessionSecs  30  'Override FocusSessionMinutes=0.5 -> 30s'
-    Assert-Equal $overrideState.BreakDurationSecs 10  'Override BreakDurationSeconds=10 -> 10s'
-    Assert-Equal $overrideState.IdleThresholdSecs 300 'Override IdleThresholdMinutes=5 -> 300s'
+    Assert-Equal $overrideState.FocusSessionSecs        30  'Override FocusSessionMinutes=0.5 -> 30s'
+    Assert-Equal $overrideState.BreakDurationSecs       10  'Override BreakDurationSeconds=10 -> 10s'
+    Assert-Equal $overrideState.IdleThresholdSecs       300 'Override IdleThresholdMinutes=5 -> 300s'
+    Assert-Equal $overrideState.IdleResumeThresholdSecs 720 'Override IdleResumeThresholdMinutes=12 -> 720s'
 
     # -----------------------------------------------------------------------
     # 2. ScheduleRules.psm1
@@ -108,6 +111,13 @@ try {
     $effectiveSlept = Get-EffectiveIdleSeconds -HardwareIdleSeconds 120 -AppState $overrideState -Now $fixedNow
     Assert-Equal ([math]::Round($effectiveSlept)) 4800 'Get-EffectiveIdleSeconds preserves wall-clock sleep time (80 min = 4800s)'
     Assert-Equal (Test-IdleThresholdReached -IdleSeconds $effectiveSlept -AppState $overrideState) $true 'Slept 80m idle exceeds 300s threshold'
+
+    # Focus-block resume smart defaults
+    Assert-Equal (Test-ShouldContinueFocusBlock -AwaySeconds 300  -Reason 'Other'        -RemainingSeconds 840 -AppState $defaultState) $true  'Short away defaults to continuing focus block'
+    Assert-Equal (Test-ShouldContinueFocusBlock -AwaySeconds 1500 -Reason 'Other'        -RemainingSeconds 840 -AppState $defaultState) $false 'Long Other away defaults to resetting focus block'
+    Assert-Equal (Test-ShouldContinueFocusBlock -AwaySeconds 1500 -Reason 'Offline Work' -RemainingSeconds 840 -AppState $defaultState) $true  'Offline Work defaults to continuing focus block'
+    Assert-Equal (Test-ShouldContinueFocusBlock -AwaySeconds 300  -Reason 'Rest'         -RemainingSeconds 840 -AppState $defaultState) $false 'Rest defaults to resetting focus block'
+    Assert-Equal (Test-ShouldContinueFocusBlock -AwaySeconds 300  -Reason 'Offline Work' -RemainingSeconds 30  -AppState $defaultState) $false 'Under 1 min remaining does not offer continue'
 
     # -----------------------------------------------------------------------
     # 3. Persistence.psm1 — Log initialization, RFC 4180 quoting & InvariantCulture
