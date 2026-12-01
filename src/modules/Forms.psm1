@@ -15,6 +15,44 @@
 #   inside these event-handler scriptblocks, so these $global: variables
 #   are intentionally kept.
 
+function New-PresenceEnforcementTimer {
+    <#
+    .SYNOPSIS
+        Creates and starts a WinForms Timer that pulls a dialog back to the
+        foreground (beep + taskbar flash) if the user works in another window.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Windows.Forms.Form]$Form,
+
+        [int]$IntervalMs = 2000
+    )
+
+    $timer          = New-Object System.Windows.Forms.Timer
+    $timer.Interval = $IntervalMs
+    $timer.Tag      = $Form
+    $timer.Add_Tick({
+        param($evtSender, $e)
+        $targetForm = $evtSender.Tag
+        if ($null -eq $targetForm -or $targetForm.IsDisposed -or $targetForm.ContainsFocus) { return }
+        if ((Get-IdleSeconds) -lt 2.5) {
+            $screen               = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+            $targetForm.Location  = New-Object System.Drawing.Point(
+                [int](($screen.Width  - $targetForm.Width)  / 2),
+                [int](($screen.Height - $targetForm.Height) / 2)
+            )
+            $targetForm.WindowState = [System.Windows.Forms.FormWindowState]::Minimized
+            $targetForm.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+            $targetForm.TopMost     = $true
+            $targetForm.Activate()
+            [System.Media.SystemSounds]::Beep.Play()
+            Invoke-FlashWindow -FormHandle $targetForm.Handle -FlashCount 5
+        }
+    })
+    $timer.Start()
+    return $timer
+}
+
 # ---------------------------------------------------------------------------
 # Break enforcement (internal helper, also exported for main loop use)
 # ---------------------------------------------------------------------------
@@ -994,26 +1032,7 @@ function Show-FocusSessionForm {
     })
 
     # Active presence detection — nudges user if they keep working in another window.
-    $presenceTimer          = New-Object System.Windows.Forms.Timer
-    $presenceTimer.Interval = 2000
-    $presenceTimer.Add_Tick({
-        if ($form.ContainsFocus) { return }
-        $idleSecs = Get-IdleSeconds
-        if ($idleSecs -lt 2.5) {
-            $screen         = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-            $form.Location  = New-Object System.Drawing.Point(
-                [int](($screen.Width  - $form.Width)  / 2),
-                [int](($screen.Height - $form.Height) / 2)
-            )
-            $form.WindowState = [System.Windows.Forms.FormWindowState]::Minimized
-            $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
-            $form.TopMost     = $true
-            $form.Activate()
-            [System.Media.SystemSounds]::Beep.Play()
-            Invoke-FlashWindow -FormHandle $form.Handle -FlashCount 5
-        }
-    })
-    $presenceTimer.Start()
+    $presenceTimer = New-PresenceEnforcementTimer -Form $form
 
     $form.Add_FormClosed({
         $presenceTimer.Stop()
@@ -1280,9 +1299,13 @@ function Show-IdleDetectedForm {
     $timer.Add_Tick({ & $updateLabel })
     $timer.Start()
 
+    $presenceTimer = New-PresenceEnforcementTimer -Form $form
+
     $form.Add_FormClosed({
         $timer.Stop()
         $timer.Dispose()
+        $presenceTimer.Stop()
+        $presenceTimer.Dispose()
     })
 
     $form.ShowDialog() | Out-Null
