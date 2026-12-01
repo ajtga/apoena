@@ -1,0 +1,95 @@
+#Requires -Version 5.1
+# ScheduleRules.psm1 — Time-based schedule context and session rule predicates.
+# Responsibility: Determine the current work-schedule context, format durations,
+#                 and evaluate whether a focus session or idle threshold is due.
+# Dependencies  : None (pure functions; no WinForms, no file I/O).
+
+function Get-ScheduleContext {
+    <#
+    .SYNOPSIS
+        Returns the current work-schedule context label based on the time of day.
+    .OUTPUTS
+        One of: "Core Hours", "Lunch Time", "Overtime", "Early Arrival", "Weekend"
+    #>
+    $now  = [datetime]::Now
+    $day  = $now.DayOfWeek
+    $time = $now.TimeOfDay
+
+    if ($day -eq 'Saturday' -or $day -eq 'Sunday') { return 'Weekend' }
+
+    $start      = [TimeSpan]::FromHours(8)
+    $lunchStart = [TimeSpan]::FromHours(12)
+    $lunchEnd   = [TimeSpan]::FromHours(13)
+    $end        = if ($day -eq 'Friday') { [TimeSpan]::FromHours(17) } else { [TimeSpan]::FromHours(18) }
+
+    if ($time -lt $start)                                  { return 'Early Arrival' }
+    if ($time -ge $lunchStart -and $time -lt $lunchEnd)   { return 'Lunch Time'    }
+    if ($time -ge $end)                                    { return 'Overtime'      }
+    return 'Core Hours'
+}
+
+function Get-FormattedDuration {
+    <#
+    .SYNOPSIS
+        Converts a duration in seconds to a human-readable string.
+    .PARAMETER Seconds
+        Duration in seconds (integer or decimal).
+    .OUTPUTS
+        A string such as "5 minutes" or "20 seconds".
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        $Seconds
+    )
+
+    if ($Seconds -ge 60) {
+        $mins   = [math]::Round($Seconds / 60)
+        $suffix = if ($mins -ne 1) { 's' } else { '' }
+        return "$mins minute$suffix"
+    }
+    else {
+        $secs   = [math]::Round($Seconds)
+        $suffix = if ($secs -ne 1) { 's' } else { '' }
+        return "$secs second$suffix"
+    }
+}
+
+function Test-FocusSessionDue {
+    <#
+    .SYNOPSIS
+        Returns $true when the elapsed time since the last break meets or exceeds
+        the configured focus session duration.
+    .PARAMETER AppState
+        The application state hashtable (reads LastBreak, FocusSessionSecs).
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [hashtable]$AppState
+    )
+
+    $elapsed = ([datetime]::Now - $AppState.LastBreak).TotalSeconds
+    return ($elapsed -ge $AppState.FocusSessionSecs)
+}
+
+function Test-IdleThresholdReached {
+    <#
+    .SYNOPSIS
+        Returns $true when the supplied idle duration meets or exceeds the
+        configured idle threshold.
+    .PARAMETER IdleSeconds
+        Current idle time in seconds (from Get-IdleSeconds in Win32.psm1).
+    .PARAMETER AppState
+        The application state hashtable (reads IdleThresholdSecs).
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [double]$IdleSeconds,
+
+        [Parameter(Mandatory = $true)]
+        [hashtable]$AppState
+    )
+
+    return ($IdleSeconds -ge $AppState.IdleThresholdSecs)
+}
+
+Export-ModuleMember -Function Get-ScheduleContext, Get-FormattedDuration, Test-FocusSessionDue, Test-IdleThresholdReached

@@ -106,6 +106,39 @@ The log file (`apoena-log.csv`) is generated in the same directory as the script
 
 Contributions are welcome! Please open an issue to discuss your idea before submitting a pull request.
 
+## Project Structure
+
+```
+apoena/
+├── start-apoena.cmd           # Silent launcher (double-click to start)
+├── src/
+│   ├── apoena.ps1             # Entry point and main application loop (~230 lines)
+│   ├── config.example.psd1   # Configuration template
+│   ├── config.psd1            # Your personal config (gitignored)
+│   ├── apoena-log.csv         # Session event log (gitignored)
+│   ├── apoena-krs-log.csv     # Key Result log (gitignored)
+│   └── modules/
+│       ├── Win32.psm1         # P/Invoke type definitions and thin wrappers
+│       │                        (Get-IdleSeconds, Invoke-LockWorkStation, Invoke-FlashWindow)
+│       ├── Config.psm1        # Config loading and AppState factory
+│       │                        (Get-ApoenaConfig, New-AppState)
+│       ├── ScheduleRules.psm1 # Time-based predicates — no WinForms dependency
+│       │                        (Get-ScheduleContext, Get-FormattedDuration,
+│       │                         Test-FocusSessionDue, Test-IdleThresholdReached)
+│       ├── Persistence.psm1   # All CSV I/O — no WinForms dependency
+│       │                        (Initialize-LogFiles, Write-SessionLog,
+│       │                         Get-AllKeyResultsMap, Get-TodayKeyResults, Add-KeyResult)
+│       ├── Forms.psm1         # All six WinForms dialogs and break enforcement
+│       │                        (Show-KeyResultsForm, Show-FocusSessionForm,
+│       │                         Show-ReturnForm, Show-QuickBreakForm, …)
+│       └── Tray.psm1          # System tray icon lifecycle
+│                                (New-TrayIcon, Update-TrayTooltip, Remove-TrayIcon)
+└── TESTING.md                 # Manual test plan
+```
+
+`ScheduleRules.psm1` and `Persistence.psm1` have no WinForms or Win32 dependencies
+and can be imported and tested in a headless PowerShell session.
+
 ## Name Origin
 
 **Apoena** — derived from the indigenous Tupi-Guarani language of Brazil, "Apoena" translates to *"he who sees far"* (*aquele que enxerga longe*). This name captures the essence of the 20-20-20 rule's mandate to look 20 feet away to preserve visual health, ensuring your physical endurance safely sustains the relentless *"Labor Omnia Vincit"* momentum of daily improvement.

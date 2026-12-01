@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Apoena is a single-script Windows Forms productivity tool written in PowerShell.
+Apoena is a modular Windows Forms productivity tool written in PowerShell.
 It logs focus sessions to a local CSV, enforces focus via Daily Key Results,
 suggests periodic wellness breaks (including 20-20-20 eye rests), and runs
 silently in the system tray.
@@ -13,7 +13,7 @@ silently in the system tray.
 |---|---|
 | PowerShell | 5.1+ (`#Requires -Version 5.1` enforced) |
 | .NET Assemblies | `System.Windows.Forms`, `System.Drawing` (no NuGet packages) |
-| P/Invoke | `user32.dll → GetLastInputInfo` (idle detection) |
+| P/Invoke | `user32.dll` (`GetLastInputInfo`, `LockWorkStation`, `FlashWindowEx`) |
 | OS | Windows 10 or later |
 | External dependencies | None — the project is fully self-contained |
 
@@ -21,11 +21,19 @@ silently in the system tray.
 
 | Path | Purpose |
 |---|---|
-| `src/apoena.ps1` | Main (and only) script — all application logic |
+| `src/apoena.ps1` | Thin entry point, mutex guard, startup sequence, and main loop |
+| `src/modules/Win32.psm1` | P/Invoke definitions and Win32 API wrappers |
+| `src/modules/Config.psm1` | Config loading (`Get-ApoenaConfig`) and `$AppState` factory (`New-AppState`) |
+| `src/modules/ScheduleRules.psm1` | Pure time-based schedule and threshold predicates (no UI/Win32 dependencies) |
+| `src/modules/Persistence.psm1` | CSV log I/O, crash recovery, and Key Result CRUD (no UI/Win32 dependencies) |
+| `src/modules/Forms.psm1` | WinForms dialogs, break enforcement, and end-of-day handling |
+| `src/modules/Tray.psm1` | System tray `NotifyIcon` lifecycle and context menu |
 | `src/config.psd1` | User config (gitignored); overrides defaults |
 | `src/config.example.psd1` | Checked-in config template |
-| `src/apoena-log.csv` | Runtime log output (gitignored) |
+| `src/apoena-log.csv` | Runtime session log output (gitignored) |
+| `src/apoena-krs-log.csv` | Runtime Key Result log output (gitignored) |
 | `start-apoena.cmd` | Silent launcher (no visible console) |
+| `TESTING.md` | Manual test plan |
 
 ## CSV Logging Rules
 
@@ -63,8 +71,8 @@ silently in the system tray.
 
 - PowerShell 5.1 compatible syntax only (no `??=`, no ternary `? :`).
 - Prefer `[DateTime]::Now` over `Get-Date` inside hot loops for performance.
-- Helper functions are defined before the main loop.
-- Global state uses `$global:` prefix explicitly.
+- Implementation lives in `src/modules/*.psm1`; public functions must be explicitly exported via `Export-ModuleMember`.
+- Runtime state is centralized in the `$AppState` hashtable (`New-AppState`). Avoid `$global:` variables except where PowerShell 5.1 event-handler closures or mutex lifetime require them (explicitly prefix with `$global:` if used).
 
 ## Terminal Shell (Windows)
 
