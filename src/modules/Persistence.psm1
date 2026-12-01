@@ -431,29 +431,37 @@ function Add-KeyResult {
         }
     }
 
-    # Determine the KR-N sequence number for today.
-    $krId = $existingTodayKrId
+    # When closing out a previous day's KR without activating it today,
+    # preserve its original Date and KeyResultID so today's list stays clean.
+    $dateStr = $todayStr
+    $krId    = $existingTodayKrId
     if ($null -eq $krId) {
-        $maxTodayIndex = 0
-        if (Test-Path $krsLogFile) {
-            $content = Get-Content $krsLogFile | Select-Object -Skip 1
-            foreach ($line in $content) {
-                if ([string]::IsNullOrWhiteSpace($line)) { continue }
-                try {
-                    $parsed = $line | ConvertFrom-Csv -Header 'Timestamp','Date','KeyResultID','Category','Description','Status','GlobalID'
-                    if ($parsed.Date -eq $todayStr -and $parsed.KeyResultID -match 'KR-(\d+)') {
-                        $idx = [int]$Matches[1]
-                        if ($idx -gt $maxTodayIndex) { $maxTodayIndex = $idx }
-                    }
-                }
-                catch { }
-            }
+        if ($null -ne $GlobalId -and $Status -eq 'Done' -and $map.ContainsKey([int]$GlobalId)) {
+            $orig    = $map[[int]$GlobalId]
+            $krId    = $orig.KeyResultID
+            $dateStr = $orig.Date
         }
-        $krId = "KR-$($maxTodayIndex + 1)"
+        else {
+            $maxTodayIndex = 0
+            if (Test-Path $krsLogFile) {
+                $content = Get-Content $krsLogFile | Select-Object -Skip 1
+                foreach ($line in $content) {
+                    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                    try {
+                        $parsed = $line | ConvertFrom-Csv -Header 'Timestamp','Date','KeyResultID','Category','Description','Status','GlobalID'
+                        if ($parsed.Date -eq $todayStr -and $parsed.KeyResultID -match 'KR-(\d+)') {
+                            $idx = [int]$Matches[1]
+                            if ($idx -gt $maxTodayIndex) { $maxTodayIndex = $idx }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            $krId = "KR-$($maxTodayIndex + 1)"
+        }
     }
 
     $stamp    = [datetime]::Now.ToString('yyyy-MM-dd HH:mm:ss')
-    $dateStr  = [datetime]::Today.ToString('yyyy-MM-dd')
     $safeCat  = ConvertTo-CsvSafe $Category
     $safeDesc = ConvertTo-CsvSafe $Description
     $safeStat = ConvertTo-CsvSafe $Status

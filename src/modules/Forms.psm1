@@ -165,9 +165,28 @@ function Show-KeyResultsForm {
     $btnRemove          = New-Object System.Windows.Forms.Button
     $btnRemove.Text     = 'Remove'
     $btnRemove.Location = New-Object System.Drawing.Point(320, 30)
-    $btnRemove.Size     = New-Object System.Drawing.Size(70, 24)
+    $btnRemove.Size     = New-Object System.Drawing.Size(75, 24)
     $btnRemove.Enabled  = $false
     $form.Controls.Add($btnRemove)
+
+    $btnToggleDone          = New-Object System.Windows.Forms.Button
+    $btnToggleDone.Text     = 'Mark Done'
+    $btnToggleDone.Location = New-Object System.Drawing.Point(320, 60)
+    $btnToggleDone.Size     = New-Object System.Drawing.Size(75, 24)
+    $btnToggleDone.Enabled  = $false
+    $form.Controls.Add($btnToggleDone)
+
+    $updateListButtons = {
+        $hasSel                = ($lstKrs.SelectedIndex -ge 0)
+        $btnRemove.Enabled     = $hasSel
+        $btnToggleDone.Enabled = $hasSel
+        if ($hasSel -and $lstKrs.SelectedItem.ToString().StartsWith('[Done] ')) {
+            $btnToggleDone.Text = 'Reopen'
+        }
+        else {
+            $btnToggleDone.Text = 'Mark Done'
+        }
+    }
 
     $loadKrs = {
         $lstKrs.Items.Clear()
@@ -176,10 +195,10 @@ function Show-KeyResultsForm {
             $statusPrefix = if ($kr.Status -eq 'Done') { '[Done] ' } else { '' }
             $lstKrs.Items.Add("$statusPrefix[$($kr.KeyResultID)] ($($kr.Category)) $($kr.Description)") | Out-Null
         }
-        $btnRemove.Enabled = ($lstKrs.SelectedIndex -ge 0)
+        & $updateListButtons
     }
     & $loadKrs
-    $lstKrs.Add_SelectedIndexChanged({ $btnRemove.Enabled = ($lstKrs.SelectedIndex -ge 0) })
+    $lstKrs.Add_SelectedIndexChanged({ & $updateListButtons })
     $form.Controls.Add($lstKrs)
 
     $lblCat             = New-Object System.Windows.Forms.Label
@@ -215,15 +234,21 @@ function Show-KeyResultsForm {
 
     $cmbPrev               = New-Object System.Windows.Forms.ComboBox
     $cmbPrev.Location      = New-Object System.Drawing.Point(10, 215)
-    $cmbPrev.Size          = New-Object System.Drawing.Size(300, 20)
+    $cmbPrev.Size          = New-Object System.Drawing.Size(220, 20)
     $cmbPrev.DropDownStyle = 'DropDownList'
     $form.Controls.Add($cmbPrev)
 
     $btnActivate          = New-Object System.Windows.Forms.Button
     $btnActivate.Text     = 'Activate'
-    $btnActivate.Location = New-Object System.Drawing.Point(320, 213)
-    $btnActivate.Size     = New-Object System.Drawing.Size(70, 24)
+    $btnActivate.Location = New-Object System.Drawing.Point(238, 213)
+    $btnActivate.Size     = New-Object System.Drawing.Size(72, 24)
     $form.Controls.Add($btnActivate)
+
+    $btnPrevDone          = New-Object System.Windows.Forms.Button
+    $btnPrevDone.Text     = 'Mark Done'
+    $btnPrevDone.Location = New-Object System.Drawing.Point(316, 213)
+    $btnPrevDone.Size     = New-Object System.Drawing.Size(79, 24)
+    $form.Controls.Add($btnPrevDone)
 
     $loadPrevKrs = {
         $cmbPrev.Items.Clear()
@@ -239,9 +264,11 @@ function Show-KeyResultsForm {
         if ($cmbPrev.Items.Count -gt 0) {
             $cmbPrev.SelectedIndex = 0
             $btnActivate.Enabled   = $true
+            $btnPrevDone.Enabled   = $true
         }
         else {
             $btnActivate.Enabled = $false
+            $btnPrevDone.Enabled = $false
         }
     }
     & $loadPrevKrs
@@ -277,6 +304,19 @@ function Show-KeyResultsForm {
         }
     })
 
+    $btnPrevDone.Add_Click({
+        if ($cmbPrev.SelectedItem -and $cmbPrev.SelectedItem.ToString() -match '\[Global ID: (\d+)\]') {
+            $gId = [int]$Matches[1]
+            $map = Get-AllKeyResultsMap -AppState $AppState
+            $kr  = $map[$gId]
+            if ($kr) {
+                Add-KeyResult -AppState $AppState -Category $kr.Category -Description $kr.Description -GlobalId $gId -Status 'Done' | Out-Null
+                & $loadKrs
+                & $loadPrevKrs
+            }
+        }
+    })
+
     $btnRemove.Add_Click({
         if ($lstKrs.SelectedItem -and $lstKrs.SelectedItem.ToString() -match '\[(KR-\d+)\]') {
             $selectedKrId = $Matches[1]
@@ -284,6 +324,20 @@ function Show-KeyResultsForm {
             $kr           = $todayKrs | Where-Object { $_.KeyResultID -eq $selectedKrId } | Select-Object -First 1
             if ($kr) {
                 Add-KeyResult -AppState $AppState -Category $kr.Category -Description $kr.Description -GlobalId $kr.GlobalID -Status 'Inactive' | Out-Null
+                & $loadKrs
+                & $loadPrevKrs
+            }
+        }
+    })
+
+    $btnToggleDone.Add_Click({
+        if ($lstKrs.SelectedItem -and $lstKrs.SelectedItem.ToString() -match '\[(KR-\d+)\]') {
+            $selectedKrId = $Matches[1]
+            $todayKrs     = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
+            $kr           = $todayKrs | Where-Object { $_.KeyResultID -eq $selectedKrId } | Select-Object -First 1
+            if ($kr) {
+                $nextStatus = if ($kr.Status -eq 'Done') { 'Active' } else { 'Done' }
+                Add-KeyResult -AppState $AppState -Category $kr.Category -Description $kr.Description -GlobalId $kr.GlobalID -Status $nextStatus | Out-Null
                 & $loadKrs
                 & $loadPrevKrs
             }
@@ -304,7 +358,7 @@ function Show-KeyResultsForm {
     $form.Add_FormClosing({
         param($evtSender, $e)
         if ($IsStartup) {
-            $todayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $true
+            $todayKrs = Get-TodayKeyResults -AppState $AppState -IncludeCompleted $false
             if ($todayKrs.Count -eq 0) {
                 [System.Windows.Forms.MessageBox]::Show(
                     $form,

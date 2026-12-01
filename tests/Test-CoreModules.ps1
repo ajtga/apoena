@@ -197,6 +197,17 @@ try {
     Assert-Equal $kr2Reactivate 'KR-2' 'Re-activating KR reuses today KR-2 ID'
     $activeAfterReactivate = Get-TodayKeyResults -AppState $defaultState
     Assert-Equal $activeAfterReactivate.Count 1 'Re-activated KR appears in active KRs again'
+
+    # Closing a previous day's KR without activating it today preserves its original Date and avoids polluting today's list
+    $yesterdayStr = [datetime]::Today.AddDays(-1).ToString('yyyy-MM-dd')
+    "$yesterdayStr 09:00:00,$yesterdayStr,KR-7,`"Dev`",`"Yesterday task`",`"Active`",99" | Out-File $defaultState.KrsLogFile -Append -Encoding UTF8
+    $closedPrevId = Add-KeyResult -AppState $defaultState -Category 'Dev' -Description 'Yesterday task' -GlobalId 99 -Status 'Done'
+    Assert-Equal $closedPrevId 'KR-7' 'Closing prior-day KR preserves its original KeyResultID'
+    $mapAfterPrevDone = Get-AllKeyResultsMap -AppState $defaultState
+    Assert-Equal $mapAfterPrevDone[99].Status 'Done'        'Prior-day KR GlobalID 99 marked Done in map'
+    Assert-Equal $mapAfterPrevDone[99].Date   $yesterdayStr 'Prior-day KR preserves yesterday Date'
+    $todayAfterPrevDone = Get-TodayKeyResults -AppState $defaultState -IncludeCompleted $true
+    Assert-Equal ($todayAfterPrevDone | Where-Object { $_.GlobalID -eq 99 }).Count 0 'Prior-day KR closed during planning does not pollute today list'
 }
 finally {
     [System.Threading.Thread]::CurrentThread.CurrentCulture = $originalCulture
