@@ -9,6 +9,12 @@
     # Eye rest duration in seconds (default: 20)
     BreakDurationSeconds = 20
 
+    # Minimum enforced lock duration for Quick Breaks in minutes (default: 5; set 0 to disable)
+    QuickBreakMinMinutes = 5
+
+    # Minimum enforced lock duration for Manual Pause / Away in minutes (default: 5; set 0 to disable)
+    PauseMinMinutes      = 5
+
     # Idle time before auto-pause in minutes (default: 15)
     IdleThresholdMinutes = 15
 

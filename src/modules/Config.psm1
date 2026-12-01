@@ -46,12 +46,12 @@ function New-AppState {
     # Helper: resolve a config value or fall back to a default.
     # PS 5.1 has no null-coalescing operator, so explicit if/else is used.
 
-    $focusSessionSecs  = if ($Config.FocusSessionMinutes)  { [int]($Config.FocusSessionMinutes  * 60) } else { 1200 }
-    $breakDurationSecs = if ($Config.BreakDurationSeconds) { [int]$Config.BreakDurationSeconds       } else {   20 }
-    $quickBreakMinSecs = if ($Config.QuickBreakMinMinutes) { [int]($Config.QuickBreakMinMinutes * 60) } else {  300 }
-    $pauseMinSecs      = if ($Config.PauseMinMinutes)      { [int]($Config.PauseMinMinutes      * 60) } else {  300 }
-    $idleThresholdSecs       = if ($Config.IdleThresholdMinutes)                 { [int]($Config.IdleThresholdMinutes       * 60) } else {  900 }
-    $idleResumeThresholdSecs = if ($null -ne $Config.IdleResumeThresholdMinutes)  { [int]($Config.IdleResumeThresholdMinutes * 60) } else {  600 }
+    $focusSessionSecs        = if ($null -ne $Config.FocusSessionMinutes)        { [math]::Max(1, [int]($Config.FocusSessionMinutes        * 60)) } else { 1200 }
+    $breakDurationSecs       = if ($null -ne $Config.BreakDurationSeconds)       { [math]::Max(1, [int]$Config.BreakDurationSeconds)              } else {   20 }
+    $quickBreakMinSecs       = if ($null -ne $Config.QuickBreakMinMinutes)       { [math]::Max(0, [int]($Config.QuickBreakMinMinutes       * 60)) } else {  300 }
+    $pauseMinSecs            = if ($null -ne $Config.PauseMinMinutes)            { [math]::Max(0, [int]($Config.PauseMinMinutes            * 60)) } else {  300 }
+    $idleThresholdSecs       = if ($null -ne $Config.IdleThresholdMinutes)       { [math]::Max(1, [int]($Config.IdleThresholdMinutes       * 60)) } else {  900 }
+    $idleResumeThresholdSecs = if ($null -ne $Config.IdleResumeThresholdMinutes) { [math]::Max(0, [int]($Config.IdleResumeThresholdMinutes * 60)) } else {  600 }
 
     $awayReasons = if ($Config.AwayReasons) {
         $Config.AwayReasons
@@ -97,8 +97,14 @@ function New-AppState {
         CurrentGlobalId    = ''
         LastPlannedTask    = ''
 
-        # --- Loop control (replaces $global:manualInterrupt) ---
+        # --- Loop & UI control (replaces $global:manualInterrupt) ---
         ManualInterrupt    = $false
+        IsModalOpen        = $false
+        HasLoggedStart     = $false
+
+        # --- KR cache metadata ---
+        KrsCacheStamp      = ''
+        KrsCacheMap        = $null
 
         # --- Timing sentinels ---
         LastBreak          = [datetime]::Now

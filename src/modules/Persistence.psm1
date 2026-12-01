@@ -12,14 +12,15 @@ function ConvertTo-CsvSafe {
     <#
     .SYNOPSIS
         Wraps a value in RFC 4180 double-quote escaping for CSV output.
-        Internal double quotes are escaped by doubling them.
+        Internal double quotes are escaped by doubling them, and line breaks are
+        normalized to single spaces so line-oriented readers stay aligned.
         This is the single owner of CSV-quoting logic — callers must not add
         manual quoting.
     #>
     param($Text)
     if ($null -eq $Text) { return '""' }
-    $escaped = $Text.ToString() -replace '"', '""'
-    return "`"$escaped`""
+    $normalized = ($Text.ToString() -replace '\r?\n', ' ') -replace '"', '""'
+    return "`"$normalized`""
 }
 
 # ---------------------------------------------------------------------------
@@ -113,23 +114,34 @@ function Initialize-LogFiles {
         $content | Set-Content $logFile -Encoding UTF8
     }
 
-    # Read the last data row to restore counters and detect crashes.
-    $lastLine = Get-Content $logFile -Tail 1
-    if ($lastLine -notmatch ',') { return $false }
+    # Read the last non-empty data row to restore counters and detect crashes.
+    $lastLine = Get-Content $logFile |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+        Select-Object -Last 1
 
-    $parts         = $lastLine -split ','
-    $lastTimestamp = $parts[0]
+    if ([string]::IsNullOrWhiteSpace($lastLine) -or $lastLine -match '^Timestamp,') {
+        return $false
+    }
+
+    $logColumns = @(
+        'Timestamp','TimezoneOffset','EventCategory','EventDetail',
+        'SessionIndex','DaySequence','DurationSeconds','Accomplished',
+        'Planned','Notes','LoggingDurationSecs','ScheduleContext',
+        'KeyResultID','IsDistraction','GlobalID'
+    )
+    $parsedLast       = $lastLine | ConvertFrom-Csv -Header $logColumns
+    $lastTimestamp    = $parsedLast.Timestamp
     $isSameDayRestart = $false
 
     try {
         $lastDate = [datetime]::ParseExact($lastTimestamp, 'yyyy-MM-dd HH:mm:ss', $null).Date
 
         # Always restore the global session counter so it never resets mid-log.
-        $AppState.SessionIndex = [int]$parts[4]
-        $AppState.DaySequence  = [int]$parts[5]
+        $AppState.SessionIndex = [int]$parsedLast.SessionIndex
+        $AppState.DaySequence  = [int]$parsedLast.DaySequence
 
         if ($lastDate -eq [datetime]::Today) {
-            $isSameDayRestart       = $true
+            $isSameDayRestart = $true
             # DaySequence already restored above.
         }
         else {
@@ -137,14 +149,18 @@ function Initialize-LogFiles {
             $AppState.LastLogDate = $lastDate
         }
     }
-    catch { }
+    catch {
+        return $false
+    }
 
-    # Crash detection: if the previous session did not end with a clean System/Exit row,
-    # write a recovery entry attributed to the correct date.
-    $lastEvent  = if ($parts.Count -gt 2) { $parts[2].Trim('"') } else { '' }
-    $lastDetail = if ($parts.Count -gt 3) { $parts[3].Trim('"') } else { '' }
+    # Crash detection: if the previous session did not end with a clean System/Exit row
+    # (or legacy Away/End of Day row), write a recovery entry attributed to the correct date.
+    $lastEvent   = if ($parsedLast.EventCategory) { $parsedLast.EventCategory } else { '' }
+    $lastDetail  = if ($parsedLast.EventDetail)   { $parsedLast.EventDetail }   else { '' }
+    $isCleanExit = (($lastEvent -eq 'System' -and $lastDetail -match 'Exit') -or
+                    ($lastEvent -eq 'Away'   -and $lastDetail -eq 'End of Day'))
 
-    if ($lastEvent -ne 'System' -or $lastDetail -notmatch 'Exit') {
+    if (-not $isCleanExit) {
         try {
             $lastDate = [datetime]::ParseExact($lastTimestamp, 'yyyy-MM-dd HH:mm:ss', $null).Date
             if ($lastDate -eq [datetime]::Today) {
@@ -156,8 +172,8 @@ function Initialize-LogFiles {
             }
             else {
                 # Crash detected from a previous day — backdate to last log time + 1s.
-                $lastDateTime    = [datetime]::ParseExact($lastTimestamp, 'yyyy-MM-dd HH:mm:ss', $null)
-                $crashTimestamp  = $lastDateTime.AddSeconds(1).ToString('yyyy-MM-dd HH:mm:ss')
+                $lastDateTime   = [datetime]::ParseExact($lastTimestamp, 'yyyy-MM-dd HH:mm:ss', $null)
+                $crashTimestamp = $lastDateTime.AddSeconds(1).ToString('yyyy-MM-dd HH:mm:ss')
                 Write-SessionLog -AppState $AppState `
                     -EventCategory 'System' -EventDetail 'Unexpected Exit' `
                     -DurationSecs 0 -Notes 'Detected on startup' -LogDurationSecs 0 `
@@ -250,6 +266,9 @@ function Write-SessionLog {
 
     try {
         $row | Out-File $AppState.LogFile -Append -Encoding UTF8
+        if ($EventCategory -eq 'System' -and ($EventDetail -eq 'Started' -or $EventDetail -eq 'Resumed')) {
+            $AppState.HasLoggedStart = $true
+        }
     }
     catch {
         Write-Warning "Apoena: Failed to write log - $($_.Exception.Message)"
@@ -278,6 +297,12 @@ function Get-AllKeyResultsMap {
 
     if (-not (Test-Path $AppState.KrsLogFile)) { return @{} }
 
+    $fileInfo   = Get-Item $AppState.KrsLogFile
+    $cacheStamp = "$($fileInfo.LastWriteTimeUtc.Ticks):$($fileInfo.Length)"
+    if ($AppState.KrsCacheStamp -eq $cacheStamp -and $null -ne $AppState.KrsCacheMap) {
+        return $AppState.KrsCacheMap
+    }
+
     $content = Get-Content $AppState.KrsLogFile | Select-Object -Skip 1
     $map     = @{}
 
@@ -303,6 +328,8 @@ function Get-AllKeyResultsMap {
         catch { }
     }
 
+    $AppState.KrsCacheStamp = $cacheStamp
+    $AppState.KrsCacheMap   = $map
     return $map
 }
 
@@ -468,6 +495,8 @@ function Add-KeyResult {
 
     $row = "$stamp,$dateStr,$krId,$safeCat,$safeDesc,$safeStat,$newGlobalId"
     $row | Out-File $krsLogFile -Append -Encoding UTF8
+    $AppState.KrsCacheStamp = ''
+    $AppState.KrsCacheMap   = $null
 
     return $krId
 }

@@ -8,12 +8,17 @@ function Get-ScheduleContext {
     <#
     .SYNOPSIS
         Returns the current work-schedule context label based on the time of day.
+    .PARAMETER Now
+        Reference timestamp (defaults to [datetime]::Now; injectable for backdating/tests).
     .OUTPUTS
         One of: "Core Hours", "Lunch Time", "Overtime", "Early Arrival", "Weekend"
     #>
-    $now  = [datetime]::Now
-    $day  = $now.DayOfWeek
-    $time = $now.TimeOfDay
+    param(
+        [datetime]$Now = [datetime]::Now
+    )
+
+    $day  = $Now.DayOfWeek
+    $time = $Now.TimeOfDay
 
     if ($day -eq 'Saturday' -or $day -eq 'Sunday') { return 'Weekend' }
 
